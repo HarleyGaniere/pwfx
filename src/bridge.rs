@@ -608,8 +608,29 @@ impl qobject::Backend {
     }
 
     fn scan_plugins(&self, lv2: bool) -> QString {
-        let list = if lv2 { plugins::scan_lv2() } else { plugins::scan_ladspa() };
-        qs(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
+        let (list, failed) = if lv2 { (plugins::scan_lv2(), Vec::new()) } else { plugins::scan_ladspa() };
+        let note = if failed.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> =
+                failed.iter().map(|f| f.file.rsplit('/').next().unwrap_or(&f.file)).collect();
+            let mut note = format!(
+                "Could not read {} plugin {}: {}.",
+                failed.len(),
+                if failed.len() == 1 { "file" } else { "files" },
+                names.join(", ")
+            );
+            if host::in_flatpak() && !host::has("analyseplugin") {
+                note.push_str(
+                    " Install the LADSPA SDK tools on your system (package ladspa or ladspa-sdk, which provides \
+                     analyseplugin) so pwfx can read plugins that don't load inside the Flatpak.",
+                );
+            } else {
+                note.push_str(&format!(" {}", failed[0].error));
+            }
+            note
+        };
+        qs(json!({ "plugins": list, "note": note }).to_string())
     }
 
     fn lv2_details(&self, uri: &QString) -> QString {

@@ -119,9 +119,17 @@ ColumnLayout {
             selectedBand = n - 1
     }
 
+    // The least height that fits everything, with the graph and the band
+    // list at their minimum; ChainPage scrolls when there is less.
+    readonly property real minimumContentHeight: 140 + eqHint.implicitHeight + toolRow.implicitHeight
+        + headerRow.implicitHeight + 100 + buttonRow.implicitHeight + 5 * spacing
+
     EqGraph {
         Layout.fillWidth: true
+        // Shrinks toward its minimum when the window is short; extra space goes to the band list.
+        Layout.fillHeight: true
         Layout.preferredHeight: 210
+        Layout.maximumHeight: 210
         Layout.minimumHeight: 140
         effect: editor.effect
         selectedBand: editor.selectedBand
@@ -131,11 +139,13 @@ ColumnLayout {
         onAddBandAt: (f, g) => editor.addBandAt(f, g)
     }
     Hint {
+        id: eqHint
         Layout.fillWidth: true
         text: qsTr("Drag a point to change its frequency and gain. Scroll over it to change Q. Double-click to add a band.")
     }
 
     RowLayout {
+        id: toolRow
         Layout.fillWidth: true
         Label { text: qsTr("Preamp:") }
         PwSpinBox {
@@ -185,6 +195,7 @@ ColumnLayout {
 
     // Column header
     RowLayout {
+        id: headerRow
         Layout.fillWidth: true
         Layout.rightMargin: 14
         spacing: 4
@@ -287,6 +298,7 @@ ColumnLayout {
     }
 
     RowLayout {
+        id: buttonRow
         Button {
             text: qsTr("Add band")
             icon.name: "list-add"

@@ -12,6 +12,7 @@ Dialog {
     property bool scanned: false
     property int current: -1
     property string details: ""
+    property string note: ""   // plugin files that could not be read
     signal chosen(var info)
 
     readonly property var filtered: {
@@ -25,6 +26,18 @@ Dialog {
         }
         return out
     }
+    // A plugin hidden by the search is no longer selected.
+    onFilteredChanged: if (current >= 0 && filtered.indexOf(current) < 0) {
+        current = -1
+        details = summary()
+    }
+    function summary() {
+        const n = plugins.length
+            ? qsTr("Plugins found: %1. Select one to see its ports.").arg(plugins.length)
+            : Backend.pluginHelp(lv2)
+        return note.length ? n + "<br><br>⚠ " + note.replace(/&/g, "&amp;").replace(/</g, "&lt;") : n
+    }
+
     readonly property var info: current >= 0 && current < plugins.length ? plugins[current] : null
     readonly property bool usable: info !== null && info.detailsLoaded && info.audioIn.length > 0 && info.audioOut.length > 0
 
@@ -77,13 +90,12 @@ Dialog {
         id: scanTimer
         interval: 50
         onTriggered: {
-            dialog.plugins = JSON.parse(Backend.scanPlugins(dialog.lv2))
-            dialog.plugins.sort((a, b) => a.name.localeCompare(b.name))
-            dialog.plugins = dialog.plugins.slice()
+            const r = JSON.parse(Backend.scanPlugins(dialog.lv2))
+            r.plugins.sort((a, b) => a.name.localeCompare(b.name))
+            dialog.note = r.note
+            dialog.plugins = r.plugins
             dialog.scanned = true
-            dialog.details = dialog.plugins.length
-                ? qsTr("Plugins found: %1. Select one to see its ports.").arg(dialog.plugins.length)
-                : Backend.pluginHelp(dialog.lv2)
+            dialog.details = dialog.summary()
         }
     }
 

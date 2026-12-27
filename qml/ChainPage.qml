@@ -341,10 +341,22 @@ Pane {
                                 }
                             }
 
-                            Loader {
-                                id: editorLoader
+                            // Scrolls when the window is too short for the editor,
+                            // so it never runs into the buttons below.
+                            ScrollView {
+                                id: editorScroll
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
+                                clip: true
+                                contentWidth: availableWidth
+                                contentHeight: editorLoader.height
+
+                            Loader {
+                                id: editorLoader
+                                width: editorScroll.availableWidth
+                                height: Math.max(editorScroll.availableHeight,
+                                                 !item ? 0 : item.minimumContentHeight !== undefined
+                                                     ? item.minimumContentHeight : item.implicitHeight)
                                 sourceComponent: {
                                     switch (page.currentKind) {
                                     case "eq": return eqEditor
@@ -357,6 +369,7 @@ Pane {
                                     return null
                                 }
                                 onLoaded: page.loadEffect()
+                            }
                             }
 
                             Connections {

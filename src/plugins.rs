@@ -131,8 +131,14 @@ pub fn ladspa_dirs() -> Vec<PathBuf> {
 }
 
 /// Reads every plugin in one LADSPA library, given by its host path.
+///
+/// The library is loaded into this process. In the Flatpak that can fail for
+/// libraries built against newer system libraries than the sandbox has; PipeWire
+/// runs them on the host, so their details are then read there with
+/// `analyseplugin` (from the LADSPA SDK).
 pub fn ladspa_file(host_file: &Path) -> Result<Vec<PluginInfo>, String> {
-    let mut list = ladspa_load(&host::to_sandbox(host_file))?;
+    let use_host = host::in_flatpak() && host::has("analyseplugin");
+    let mut list = ladspa_read(&host::to_sandbox(host_file), &host::to_host(host_file), use_host)?;
     let plugin = host::to_host(host_file).to_string_lossy().into_owned();
     for info in &mut list {
         info.plugin = plugin.clone();
@@ -204,8 +210,131 @@ fn ladspa_load(path: &Path) -> Result<Vec<PluginInfo>, String> {
     Ok(list)
 }
 
-pub fn scan_ladspa() -> Vec<PluginInfo> {
+/// Loads `sandbox_file`; if that fails and `use_host` is set, reads
+/// `host_file` with the host's `analyseplugin` instead.
+fn ladspa_read(sandbox_file: &Path, host_file: &Path, use_host: bool) -> Result<Vec<PluginInfo>, String> {
+    let e = match ladspa_load(sandbox_file) {
+        Ok(list) => return Ok(list),
+        Err(e) => e,
+    };
+    if !use_host {
+        return Err(e);
+    }
+    let o = host::command("analyseplugin").arg(host_file).output().map_err(|_| e.clone())?;
+    let list = parse_analyseplugin(&String::from_utf8_lossy(&o.stdout));
+    if list.is_empty() {
+        return Err(e);
+    }
+    Ok(list)
+}
+
+/// Parses the output of the LADSPA SDK's `analyseplugin` for one library.
+pub fn parse_analyseplugin(text: &str) -> Vec<PluginInfo> {
+    fn quoted(s: &str) -> String {
+        let s = s.trim();
+        s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(s).to_string()
+    }
+    // A bound: a number, a number times the sample rate, or "..." for none.
+    fn bound(s: &str) -> Option<f64> {
+        let s = s.trim();
+        match s.strip_suffix("*srate") {
+            Some(n) => n.parse::<f64>().ok().map(|v| v * RATE),
+            None => s.parse().ok(),
+        }
+    }
+    let mut list: Vec<PluginInfo> = Vec::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("Plugin Name:") {
+            list.push(PluginInfo { name: quoted(v), details_loaded: true, ..Default::default() });
+            continue;
+        }
+        let Some(info) = list.last_mut() else { continue };
+        if let Some(v) = line.strip_prefix("Plugin Label:") {
+            info.label = quoted(v);
+        } else if let Some(v) = line.strip_prefix("Maker:") {
+            info.maker = quoted(v);
+        } else if line.starts_with('\t') || line.starts_with("Ports:") {
+            let port = line.strip_prefix("Ports:").unwrap_or(line).trim_start();
+            let Some(rest) = port.strip_prefix('"') else { continue };
+            let Some(end) = rest.rfind('"') else { continue };
+            let name = rest[..end].to_string();
+            let parts: Vec<&str> = rest[end + 1..].split(',').map(str::trim).collect();
+            let input = parts.first().is_some_and(|p| *p == "input");
+            let output = parts.first().is_some_and(|p| *p == "output");
+            let kind = parts.get(1).copied().unwrap_or("");
+            if kind == "audio" {
+                if input {
+                    info.audio_in.push(name);
+                } else if output {
+                    info.audio_out.push(name);
+                }
+                continue;
+            }
+            if kind != "control" || !input {
+                continue;
+            }
+            let mut c = ControlPort { name, min: -1e6, max: 1e6, ..Default::default() };
+            let (mut below, mut above) = (false, false);
+            let mut default: Option<&str> = None;
+            let mut log = false;
+            for p in &parts[2..] {
+                if p.contains("TOGGLED") || *p == "toggled" {
+                    c.toggled = true;
+                } else if *p == "integer" {
+                    c.integer = true;
+                } else if *p == "logarithmic" {
+                    log = true;
+                } else if let Some(d) = p.strip_prefix("default ") {
+                    default = Some(d);
+                } else if let Some((lo, hi)) = p.split_once(" to ") {
+                    if let Some(v) = bound(lo) {
+                        c.min = v;
+                        below = true;
+                    }
+                    if let Some(v) = bound(hi) {
+                        c.max = v;
+                        above = true;
+                    }
+                }
+            }
+            c.has_range = below && above;
+            let hint = |code: c_int| {
+                code | if below { HINT_BOUNDED_BELOW } else { 0 }
+                    | if above { HINT_BOUNDED_ABOVE } else { 0 }
+                    | if log { HINT_LOGARITHMIC } else { 0 }
+            };
+            // Older SDKs print the default's name, newer ones its value.
+            c.value = match default {
+                Some("minimum") => ladspa_default(hint(0x40), c.min, c.max),
+                Some("low") => ladspa_default(hint(0x80), c.min, c.max),
+                Some("middle") => ladspa_default(hint(0xC0), c.min, c.max),
+                Some("high") => ladspa_default(hint(0x100), c.min, c.max),
+                Some("maximum") => ladspa_default(hint(0x140), c.min, c.max),
+                Some(d) => bound(d).unwrap_or_else(|| ladspa_default(hint(0), c.min, c.max)),
+                None => ladspa_default(hint(0), c.min, c.max),
+            };
+            if c.toggled {
+                c.min = 0.0;
+                c.max = 1.0;
+                c.has_range = true;
+            }
+            info.controls.push(c);
+        }
+    }
+    list.retain(|i| !i.label.is_empty());
+    list
+}
+
+/// A plugin library that could not be read, and why.
+#[derive(Serialize, Clone, Debug)]
+pub struct ScanError {
+    pub file: String,
+    pub error: String,
+}
+
+pub fn scan_ladspa() -> (Vec<PluginInfo>, Vec<ScanError>) {
     let mut all = Vec::new();
+    let mut errors = Vec::new();
     for dir in ladspa_dirs() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         let mut files: Vec<PathBuf> = rd
@@ -215,10 +344,13 @@ pub fn scan_ladspa() -> Vec<PluginInfo> {
             .collect();
         files.sort();
         for f in files {
-            all.extend(ladspa_file(&f).unwrap_or_default());
+            match ladspa_file(&f) {
+                Ok(list) => all.extend(list),
+                Err(error) => errors.push(ScanError { file: host::to_host(&f).display().to_string(), error }),
+            }
         }
     }
-    all
+    (all, errors)
 }
 
 // ---------------------------------------------------------------- LV2 (via lilv's command line tools)
@@ -387,6 +519,75 @@ pub fn audio_file_channels(path: &Path) -> i64 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn analyseplugin_output() {
+        let text = "\nPlugin Name: \"Fast Lookahead limiter\"\nPlugin Label: \"fastLookaheadLimiter\"\n\
+Maker: \"Steve Harris <steve@plugin.org.uk>\"\n\
+Ports:\t\"Input gain (dB)\" input, control, -20 to 20, default 0\n\
+\t\"Limit (dB)\" input, control, -20 to 0, default 0\n\
+\t\"Release time (s)\" input, control, 0.01 to 2, default 0.5075\n\
+\t\"Attenuation (dB)\" output, control, 0 to 70\n\
+\t\"Input 1\" input, audio\n\t\"Input 2\" input, audio\n\
+\t\"Output 1\" output, audio\n\t\"Output 2\" output, audio\n\t\"latency\" output, control\n\n\
+Plugin Name: \"LSP Limiter Stereo\"\nPlugin Label: \"http://lsp-plug.in/plugins/ladspa/limiter_stereo\"\n\
+Ports:\t\"Input L\" input, audio\n\
+\t\"Bypass\" input, control, 0 to ..., ERROR: TOGGLED INCOMPATIBLE WITH OTHER HINT, default 0\n\
+\t\"Lookahead (ms)\" input, control, 0.1 to 20, default 5.3183, logarithmic\n\
+\t\"Cutoff\" input, control, 0.0001*srate to 0.45*srate, default middle\n\
+\t\"Mode\" input, control, 0 to 11, default 0, integer\n\
+\t\"Output L\" output, audio\n";
+        let l = parse_analyseplugin(text);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].label, "fastLookaheadLimiter");
+        assert_eq!(l[0].maker, "Steve Harris <steve@plugin.org.uk>");
+        assert_eq!(l[0].audio_in, ["Input 1", "Input 2"]);
+        assert_eq!(l[0].audio_out, ["Output 1", "Output 2"]);
+        let names: Vec<&str> = l[0].controls.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Input gain (dB)", "Limit (dB)", "Release time (s)"]);
+        assert_eq!((l[0].controls[2].min, l[0].controls[2].max, l[0].controls[2].value), (0.01, 2.0, 0.5075));
+        let c = &l[1].controls;
+        assert!(c[0].toggled && c[0].has_range && c[0].max == 1.0);
+        assert_eq!(c[1].value, 5.3183);
+        assert!((c[2].min - 4.8).abs() < 1e-9 && (c[2].max - 21600.0).abs() < 1e-9);
+        assert!((c[2].value - (4.8f64.ln() * 0.5 + 21600f64.ln() * 0.5).exp()).abs() > 0.0); // linear, not log
+        assert!((c[2].value - (4.8 + 21600.0) / 2.0).abs() < 1e-6);
+        assert!(c[3].integer);
+    }
+
+    /// Where the LADSPA SDK is installed, the parsed output matches what
+    /// loading the library directly gives, for every installed plugin.
+    #[test]
+    fn analyseplugin_matches_loader() {
+        let Ok(rd) = std::fs::read_dir("/usr/lib/ladspa") else { return };
+        if std::process::Command::new("analyseplugin").arg("-h").output().is_err() {
+            return;
+        }
+        let mut checked = 0;
+        for f in rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "so")) {
+            let Ok(direct) = ladspa_load(&f) else { continue };
+            let o = std::process::Command::new("analyseplugin").arg(&f).output().unwrap();
+            let parsed = parse_analyseplugin(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(parsed.len(), direct.len(), "{}", f.display());
+            for (a, b) in parsed.iter().zip(&direct) {
+                assert_eq!((&a.label, &a.name, &a.maker), (&b.label, &b.name, &b.maker));
+                assert_eq!((&a.audio_in, &a.audio_out), (&b.audio_in, &b.audio_out), "{}", a.label);
+                assert_eq!(a.controls.len(), b.controls.len(), "{}", a.label);
+                for (x, y) in a.controls.iter().zip(&b.controls) {
+                    assert_eq!((&x.name, x.toggled, x.integer, x.has_range), (&y.name, y.toggled, y.integer, y.has_range), "{} {}", a.label, x.name);
+                    let close = |p: f64, q: f64| (p - q).abs() <= 1e-4 * p.abs().max(q.abs()).max(1.0);
+                    assert!(close(x.min, y.min) && close(x.max, y.max), "{} {}: {} {} vs {} {}", a.label, x.name, x.min, x.max, y.min, y.max);
+                    // A logarithmic range starting at 0 has no log midpoint: the SDK
+                    // then prints 0, the loader a linear guess. Both are fine.
+                    let degenerate = x.min <= 0.0 && x.value == 0.0;
+                    assert!(degenerate || close(x.value, y.value), "{} {}: default {} vs {}", a.label, x.name, x.value, y.value);
+                }
+                checked += 1;
+            }
+        }
+        eprintln!("compared {checked} plugins");
+    }
+
     use super::*;
 
     #[test]
