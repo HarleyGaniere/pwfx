@@ -123,11 +123,15 @@ pub struct BackendRust {
     store: Store,
     devices: Vec<Device>,
     states: HashMap<String, State>,
+    /// What each chain looked like when last applied, for live updates.
+    applied: HashMap<String, Chain>,
 }
 
 impl Default for BackendRust {
     fn default() -> Self {
         let store = Store::load();
+        // Chains whose config on disk matches are what is running now.
+        let applied = store.chains.iter().filter(|c| !pipewire::is_dirty(c)).map(|c| (c.id.clone(), c.clone())).collect();
         Self {
             chains_json: QString::from("[]"),
             devices_json: QString::from("[]"),
@@ -135,6 +139,7 @@ impl Default for BackendRust {
             store,
             devices: Vec::new(),
             states: HashMap::new(),
+            applied,
         }
     }
 }
@@ -340,6 +345,7 @@ impl qobject::Backend {
 
     fn remove_chain(mut self: Pin<&mut Self>, index: i32) {
         let Some(chain) = self.rust().chain(index).cloned() else { return };
+        self.as_mut().rust_mut().get_mut().applied.remove(&chain.id);
         if let Err(e) = pipewire::remove(&chain) {
             self.as_mut().status(qs(e));
         }
@@ -465,9 +471,16 @@ impl qobject::Backend {
     fn apply(mut self: Pin<&mut Self>, chain: i32) -> bool {
         let Some(c) = self.rust().chain(chain).cloned() else { return false };
         let _ = self.rust().store.save();
-        let ok = match pipewire::apply(&c) {
-            Ok(()) => {
-                let msg = if c.enabled { format!("“{}” restarted.", c.name) } else { format!("“{}” stopped.", c.name) };
+        let active = self.rust().states.get(&c.id) == Some(&State::Active);
+        let running = self.rust().applied.get(&c.id).cloned();
+        let ok = match pipewire::update(running.as_ref(), &c, active) {
+            Ok(how) => {
+                let msg = match how {
+                    pipewire::Applied::Live => format!("“{}” updated.", c.name),
+                    pipewire::Applied::Restarted => format!("“{}” restarted.", c.name),
+                    pipewire::Applied::Stopped => format!("“{}” stopped.", c.name),
+                };
+                self.as_mut().rust_mut().get_mut().applied.insert(c.id.clone(), c.clone());
                 self.as_mut().status(qs(msg));
                 true
             }

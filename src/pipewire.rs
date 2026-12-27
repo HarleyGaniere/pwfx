@@ -216,10 +216,55 @@ fn ensure_unit() -> Result<(), String> {
 }
 
 /// Writes the chain's config, then starts or stops its service.
-pub fn apply(chain: &Chain) -> Result<(), String> {
+fn write_conf(chain: &Chain) -> Result<(), String> {
     let path = chain_conf_path(&chain.id);
-    write_atomic(&path, confgen::standalone(chain).as_bytes())
-        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    write_atomic(&path, confgen::standalone(chain).as_bytes()).map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+/// How a chain's changes reached PipeWire.
+#[derive(Debug, PartialEq)]
+pub enum Applied {
+    /// Control values were changed in the running chain, without a restart.
+    Live,
+    Restarted,
+    Stopped,
+}
+
+/// Applies `chain`. When `running` (what was last applied) is active and has
+/// the same layout, only the changed control values are sent, so audio keeps
+/// playing. Anything else (new or removed effects, a different filter type,
+/// a new impulse response, ...) restarts the chain.
+pub fn update(running: Option<&Chain>, chain: &Chain, active: bool) -> Result<Applied, String> {
+    if let (true, true, Some(old)) = (active, chain.enabled, running) {
+        if let Some(values) = confgen::changed_controls(old, chain) {
+            if set_controls(chain, &values).is_ok() {
+                write_conf(chain)?;
+                return Ok(Applied::Live);
+            }
+        }
+    }
+    apply(chain)?;
+    Ok(if chain.enabled { Applied::Restarted } else { Applied::Stopped })
+}
+
+/// Changes control values of the running chain with `pw-cli set-param`.
+fn set_controls(chain: &Chain, values: &[(String, f64)]) -> Result<(), String> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    let param = confgen::props_param(values);
+    let o = run("pw-cli", &["set-param", &chain.node_name(), "Props", &param]);
+    // pw-cli exits 0 even when it fails, and reports errors on stdout.
+    if !o.ok || o.stdout.contains("Error:") || o.stderr.contains("Error:") {
+        let msg = format!("{}\n{}", o.stdout, o.stderr).trim().to_string();
+        return Err(if msg.is_empty() { "pw-cli failed".into() } else { msg });
+    }
+    Ok(())
+}
+
+pub fn apply(chain: &Chain) -> Result<(), String> {
+    write_conf(chain)?;
+    let path = chain_conf_path(&chain.id);
     if !systemd_available() {
         return Err(format!(
             "systemctl was not found. The configuration was written to {} but could not be started.",

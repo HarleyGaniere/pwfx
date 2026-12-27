@@ -36,3 +36,11 @@ jobs:
             echo "::error::The QML interface failed to load"
             exit 1
           fi
+      - name: QML tests with the Breeze style
+        run: |
+          flatpak run --filesystem="$PWD" --cwd="$PWD" \
+            --env=QT_QPA_PLATFORM=offscreen --env=QT_QUICK_CONTROLS_STYLE=org.kde.desktop \
+            --command=sh org.kde.Sdk//6.11 -c '
+              runner=$(command -v qmltestrunner || ls /usr/lib/*/qt6/bin/qmltestrunner /usr/lib/qt6/bin/qmltestrunner 2>/dev/null | head -n1)
+              echo "Using $runner"
+              exec "$runner" -input tests/qml'

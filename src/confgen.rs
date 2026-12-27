@@ -75,10 +75,9 @@ fn gain_node(db: f64) -> Node {
 }
 
 fn build_eq(e: &Effect, prefix: &str, ch: usize) -> Stage {
-    let mut nodes = Vec::new();
-    if e.preamp != 0.0 {
-        nodes.push(gain_node(e.preamp));
-    }
+    // The preamp node is kept at 0 dB too, so the node layout (and so the
+    // running chain) doesn't change when it is moved off 0 dB.
+    let mut nodes = vec![gain_node(e.preamp)];
     for b in e.bands.iter().filter(|b| b.enabled) {
         let mut n = Node::builtin(&format!("bq_{}", b.kind));
         n.control = vec![("Freq".into(), b.freq), ("Q".into(), b.q), ("Gain".into(), b.gain)];
@@ -122,20 +121,15 @@ fn build_convolver(e: &Effect, prefix: &str, ch: usize) -> Stage {
 }
 
 fn build_delay(e: &Effect, prefix: &str, ch: usize) -> Stage {
-    if e.delay_ms <= 0.0 {
-        return Stage::default();
-    }
-    let secs = e.delay_ms / 1000.0;
+    let secs = e.delay_ms.max(0.0) / 1000.0;
     let mut n = Node::builtin("delay");
-    n.config.push(("max-delay".into(), num((secs * 2.0).ceil().max(1.0))));
+    // A buffer of at least 2 s, so delays up to that can change while running.
+    n.config.push(("max-delay".into(), num((secs * 2.0).ceil().max(2.0))));
     n.control.push(("Delay (s)".into(), secs));
     serial(prefix, ch, &[n])
 }
 
 fn build_gain(e: &Effect, prefix: &str, ch: usize) -> Stage {
-    if e.gain_db == 0.0 {
-        return Stage::default();
-    }
     serial(prefix, ch, &[gain_node(e.gain_db)])
 }
 
@@ -200,7 +194,7 @@ fn graph(chain: &Chain) -> Stage {
     all.unwrap_or_else(|| serial("passthrough", ch, &[Node::builtin("copy")]))
 }
 
-fn module_args(chain: &Chain, i1: &str) -> String {
+fn module_args(chain: &Chain, i1: &str, values: bool) -> String {
     let pos = chain.positions();
     let g = graph(chain);
     let i2 = format!("{i1}    ");
@@ -229,7 +223,11 @@ fn module_args(chain: &Chain, i1: &str) -> String {
             let _ = writeln!(s, "{i4}config = {{ {} }}", kv.join(" "));
         }
         if !n.control.is_empty() {
-            let kv: Vec<String> = n.control.iter().map(|(k, v)| format!("{} = {}", q(k), num(*v))).collect();
+            let kv: Vec<String> = n
+                .control
+                .iter()
+                .map(|(k, v)| format!("{} = {}", q(k), if values { num(*v) } else { "_".into() }))
+                .collect();
             let _ = writeln!(s, "{i4}control = {{ {} }}", kv.join(" "));
         }
         let _ = writeln!(s, "{i3}}}");
@@ -275,10 +273,10 @@ fn module_args(chain: &Chain, i1: &str) -> String {
     s
 }
 
-fn module_entry(chain: &Chain) -> String {
+fn module_entry(chain: &Chain, values: bool) -> String {
     format!(
         "    {{ name = libpipewire-module-filter-chain\n        flags = [ nofail ]\n        args = {{\n{}        }}\n    }}\n",
-        module_args(chain, "            ")
+        module_args(chain, "            ", values)
     )
 }
 
@@ -291,6 +289,45 @@ fn header(chain: &Chain) -> String {
 
 /// A complete config, run with `pipewire -c <file>`.
 pub fn standalone(chain: &Chain) -> String {
+    standalone_with(chain, true)
+}
+
+/// The config without control values. Two chains with the same layout differ
+/// only in control values, which can be changed while the chain runs.
+pub fn layout(chain: &Chain) -> String {
+    standalone_with(chain, false)
+}
+
+/// Every control as ("node:control", value), in graph order.
+pub fn controls(chain: &Chain) -> Vec<(String, f64)> {
+    graph(chain)
+        .nodes
+        .iter()
+        .flat_map(|n| n.control.iter().map(|(k, v)| (port(&n.name, k), *v)))
+        .collect()
+}
+
+/// The controls of `new` that differ from `old`, when both have the same layout.
+pub fn changed_controls(old: &Chain, new: &Chain) -> Option<Vec<(String, f64)>> {
+    if layout(old) != layout(new) {
+        return None;
+    }
+    let before = controls(old);
+    Some(controls(new).into_iter().zip(before).filter(|(n, o)| n.1 != o.1).map(|(n, _)| n).collect())
+}
+
+/// The SPA JSON value for `pw-cli set-param <node> Props`.
+pub fn props_param(values: &[(String, f64)]) -> String {
+    // Always write a float: "200" would be sent as an Int, which controls ignore.
+    let float = |v: f64| {
+        let n = num(v);
+        if n.contains(['.', 'e', 'E']) { n } else { format!("{n}.0") }
+    };
+    let list: Vec<String> = values.iter().map(|(k, v)| format!("{} {}", q(k), float(*v))).collect();
+    format!("{{ params = [ {} ] }}", list.join(" "))
+}
+
+fn standalone_with(chain: &Chain, values: bool) -> String {
     let mut s = header(chain);
     s += "context.properties = {\n    log.level = 0\n}\n\n";
     s += "context.spa-libs = {\n    audio.convert.* = audioconvert/libspa-audioconvert\n    support.*       = support/libspa-support\n}\n\n";
@@ -299,14 +336,14 @@ pub fn standalone(chain: &Chain) -> String {
     s += "    { name = libpipewire-module-protocol-native }\n";
     s += "    { name = libpipewire-module-client-node }\n";
     s += "    { name = libpipewire-module-adapter }\n";
-    s += &module_entry(chain);
+    s += &module_entry(chain, values);
     s += "]\n";
     s
 }
 
 /// Only the filter-chain module, for `~/.config/pipewire/pipewire.conf.d/`.
 pub fn drop_in(chain: &Chain) -> String {
-    format!("{}context.modules = [\n{}]\n", header(chain), module_entry(chain))
+    format!("{}context.modules = [\n{}]\n", header(chain), module_entry(chain, true))
 }
 
 #[cfg(test)]
@@ -380,5 +417,50 @@ mod tests {
         assert!(s.contains("node.name = \"pwfx.t.input\""));
         assert!(s.contains("target.object = \"alsa_input.mic\""));
         assert!(s.contains("media.class = Audio/Source"));
+    }
+
+    #[test]
+    fn value_changes_keep_the_layout() {
+        let mut a = chain();
+        a.effects.push(Effect::new("eq"));
+        a.effects.push(Effect::new("gain"));
+        a.effects.push(Effect::new("delay"));
+        let mut b = a.clone();
+        b.effects[0].bands[0].freq = 200.0;
+        b.effects[0].preamp = -3.0; // off 0 dB: still the same nodes
+        b.effects[1].gain_db = 2.0;
+        b.effects[2].delay_ms = 25.0;
+        let changed = changed_controls(&a, &b).expect("same layout");
+        let names: Vec<&str> = changed.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(names.contains(&"fx0_c0_1:Freq") && names.contains(&"fx0_c1_1:Freq"));
+        assert!(names.contains(&"fx0_c0_0:Gain"));
+        assert!(names.contains(&"fx1_c1_0:Gain"));
+        assert!(changed.contains(&("fx2_c0_0:Delay (s)".to_string(), 0.025)));
+        assert_eq!(changed.len(), 8); // 4 controls x 2 channels
+        assert_eq!(changed_controls(&a, &a), Some(vec![]));
+    }
+
+    #[test]
+    fn structure_changes_need_a_restart() {
+        let mut a = chain();
+        a.effects.push(Effect::new("eq"));
+        let mut b = a.clone();
+        b.effects[0].bands[0].kind = "lowshelf".into();
+        assert_eq!(changed_controls(&a, &b), None);
+        let mut b = a.clone();
+        b.effects[0].bands[0].enabled = false;
+        assert_eq!(changed_controls(&a, &b), None);
+        let mut b = a.clone();
+        b.effects.push(Effect::new("gain"));
+        assert_eq!(changed_controls(&a, &b), None);
+        let mut b = a.clone();
+        b.target = "scarlett_headphones".into();
+        assert_eq!(changed_controls(&a, &b), None);
+    }
+
+    #[test]
+    fn props_param_format() {
+        let p = props_param(&[("fx0_c0_1:Freq".into(), 200.0), ("fx2_c0_0:Delay (s)".into(), 0.025)]);
+        assert_eq!(p, r#"{ params = [ "fx0_c0_1:Freq" 200.0 "fx2_c0_0:Delay (s)" 0.025 ] }"#);
     }
 }
