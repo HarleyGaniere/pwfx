@@ -125,8 +125,8 @@ pub struct BackendRust {
     states: HashMap<String, State>,
     /// What each chain's process is running, for live updates and compacting.
     applied: HashMap<String, pipewire::Running>,
-    /// Consecutive polls each chain had nothing connected to it.
-    unconnected_polls: HashMap<String, u32>,
+    /// Consecutive polls each chain was quiet.
+    quiet_polls: HashMap<String, u32>,
 }
 
 impl Default for BackendRust {
@@ -149,7 +149,7 @@ impl Default for BackendRust {
             devices: Vec::new(),
             states: HashMap::new(),
             applied,
-            unconnected_polls: HashMap::new(),
+            quiet_polls: HashMap::new(),
         }
     }
 }
@@ -331,15 +331,16 @@ impl qobject::Backend {
     fn poll_states(mut self: Pin<&mut Self>) {
         let ids: Vec<String> = self.rust().store.chains.iter().map(|c| c.id.clone()).collect();
         self.as_mut().rust_mut().get_mut().states = pipewire::states(&ids);
-        self.as_mut().compact_unconnected();
+        self.as_mut().compact_quiet();
         self.publish();
     }
 
     /// Bypassed effects first stay in a running chain at neutral values, so
-    /// turning them off and on is instant. Once nothing has been connected to
-    /// the chain for two polls (about 5 seconds), it is restarted without
-    /// them so they cost no CPU. Nothing can be heard or moved by that.
-    fn compact_unconnected(mut self: Pin<&mut Self>) {
+    /// turning them off and on is instant. Once the chain has been quiet
+    /// (see `pipewire::is_quiet`) for two polls, about 5 seconds, it is
+    /// restarted without them so they cost no CPU. Nothing can be heard or
+    /// moved by that.
+    fn compact_quiet(mut self: Pin<&mut Self>) {
         const POLLS: u32 = 2;
         let candidates: Vec<pipewire::Running> = self
             .rust()
@@ -355,10 +356,10 @@ impl qobject::Backend {
             .collect();
         for r in candidates {
             let id = r.chain.id.clone();
-            let quiet = pipewire::is_unconnected(&r.chain) == Some(true);
+            let quiet = pipewire::is_quiet(&r.chain) == Some(true);
             let polls = {
                 let rm = self.as_mut().rust_mut().get_mut();
-                let n = rm.unconnected_polls.entry(id.clone()).or_insert(0);
+                let n = rm.quiet_polls.entry(id.clone()).or_insert(0);
                 *n = if quiet { *n + 1 } else { 0 };
                 *n
             };
@@ -367,11 +368,11 @@ impl qobject::Backend {
             }
             let result = pipewire::compact(&r.chain);
             let rm = self.as_mut().rust_mut().get_mut();
-            rm.unconnected_polls.remove(&id);
+            rm.quiet_polls.remove(&id);
             // Either way don't try again until the chain is next applied.
             rm.applied.insert(id, pipewire::Running { chain: r.chain.clone(), form: pipewire::Form::Compact });
             let msg = match result {
-                Ok(()) => format!("“{}”: removed the effects that are off, while nothing was playing.", r.chain.name),
+                Ok(()) => format!("“{}”: removed the effects that are off while it was quiet.", r.chain.name),
                 Err(e) => format!("“{}”: could not remove the effects that are off: {e}", r.chain.name),
             };
             self.as_mut().status(qs(msg));
@@ -401,7 +402,7 @@ impl qobject::Backend {
         let Some(chain) = self.rust().chain(index).cloned() else { return };
         let r = self.as_mut().rust_mut().get_mut();
         r.applied.remove(&chain.id);
-        r.unconnected_polls.remove(&chain.id);
+        r.quiet_polls.remove(&chain.id);
         if let Err(e) = pipewire::remove(&chain) {
             self.as_mut().status(qs(e));
         }
@@ -538,7 +539,7 @@ impl qobject::Backend {
                 };
                 let r = self.as_mut().rust_mut().get_mut();
                 r.applied.insert(c.id.clone(), pipewire::Running { chain: c.clone(), form });
-                r.unconnected_polls.remove(&c.id);
+                r.quiet_polls.remove(&c.id);
                 self.as_mut().status(qs(msg));
                 true
             }

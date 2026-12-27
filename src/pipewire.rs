@@ -270,23 +270,45 @@ pub fn compact(chain: &Chain) -> Result<(), String> {
     apply(chain, Form::Compact)
 }
 
-/// Whether no app is connected to the chain: nothing playing into an output
-/// chain, nothing recording from an input chain. None if PipeWire can't be asked.
-pub fn is_unconnected(chain: &Chain) -> Option<bool> {
-    unconnected_in(&pw_dump().ok()?, chain)
+/// Whether the chain can be restarted unheard and without moving any app:
+/// no audio is running through it, and no app is connected to it whose stream
+/// PipeWire would move elsewhere while it restarts (an app playing into an
+/// output chain, or recording from an input chain). Streams marked
+/// node.dont-reconnect, such as those of a combine-stream sink, don't count:
+/// they are recreated when the chain is back. None if PipeWire can't be asked.
+pub fn is_quiet(chain: &Chain) -> Option<bool> {
+    quiet_in(&pw_dump().ok()?, chain)
 }
 
-fn unconnected_in(dump: &[Value], chain: &Chain) -> Option<bool> {
+fn quiet_in(dump: &[Value], chain: &Chain) -> Option<bool> {
     let name = chain.node_name();
-    let id = dump.iter().find_map(|o| (prop(node_props(o)?, "node.name") == name).then(|| o.get("id")?.as_i64())?)?;
-    // Apps play into an output chain's sink, and record from an input chain's
-    // source. Links the other way (level meters on a sink's monitor) don't count.
-    let side = if chain.is_output() { "input-node-id" } else { "output-node-id" };
-    let connected = dump.iter().any(|o| {
+    let node = dump.iter().find(|o| node_props(o).is_some_and(|p| prop(p, "node.name") == name))?;
+    let id = node.get("id")?.as_i64()?;
+    if node.get("info").and_then(|i| i.get("state")).and_then(Value::as_str) == Some("running") {
+        return Some(false);
+    }
+    let stays_put = |node_id: i64| {
+        dump.iter().any(|o| {
+            o.get("id").and_then(Value::as_i64) == Some(node_id)
+                && node_props(o).and_then(|p| p.get("node.dont-reconnect")).is_some_and(|v| {
+                    v.as_bool() == Some(true) || v.as_str() == Some("true")
+                })
+        })
+    };
+    // Apps play into an output chain's sink and record from an input chain's
+    // source. Links the other way (level meters on a monitor) don't count.
+    let (side, other) = if chain.is_output() {
+        ("input-node-id", "output-node-id")
+    } else {
+        ("output-node-id", "input-node-id")
+    };
+    let movable = dump.iter().any(|o| {
+        let Some(info) = o.get("info") else { return false };
         o.get("type").and_then(Value::as_str) == Some("PipeWire:Interface:Link")
-            && o.get("info").and_then(|i| i.get(side)).and_then(Value::as_i64) == Some(id)
+            && info.get(side).and_then(Value::as_i64) == Some(id)
+            && !info.get(other).and_then(Value::as_i64).is_some_and(stays_put)
     });
-    Some(!connected)
+    Some(!movable)
 }
 
 /// Changes control values of the running chain with `pw-cli set-param`.
@@ -387,30 +409,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unconnected_chains() {
+    fn quiet_chains() {
         let dump: Vec<Value> = serde_json::from_str(
             r#"[
-            {"id": 31, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "pwfx.hp"}}},
-            {"id": 40, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "pwfx.mic"}}},
-            {"id": 50, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "firefox"}}},
+            {"id": 31, "type": "PipeWire:Interface:Node", "info": {"state": "idle", "props": {"node.name": "pwfx.hp"}}},
+            {"id": 40, "type": "PipeWire:Interface:Node", "info": {"state": "suspended", "props": {"node.name": "pwfx.mic"}}},
+            {"id": 50, "type": "PipeWire:Interface:Node", "info": {"state": "idle", "props": {"node.name": "firefox"}}},
+            {"id": 60, "type": "PipeWire:Interface:Node", "info": {"state": "idle",
+                "props": {"node.name": "scarlett_combined.output.1", "node.dont-reconnect": true}}},
             {"id": 90, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 31, "input-node-id": 77}},
-            {"id": 91, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 50, "input-node-id": 40}}
+            {"id": 91, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 50, "input-node-id": 40}},
+            {"id": 94, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 60, "input-node-id": 31}}
         ]"#,
         )
         .unwrap();
         let hp = Chain { id: "hp".into(), direction: "output".into(), ..Default::default() };
         let mic = Chain { id: "mic".into(), direction: "input".into(), ..Default::default() };
-        // Only a monitor link leaves the sink: nothing plays into it.
-        assert_eq!(unconnected_in(&dump, &hp), Some(true));
+        // Fed only by a combine-stream (and watched by a level meter), not playing.
+        assert_eq!(quiet_in(&dump, &hp), Some(true));
         // Something links into the source's node, but that isn't recording from it.
-        assert_eq!(unconnected_in(&dump, &mic), Some(true));
-        let mut playing = dump.clone();
-        playing.push(serde_json::json!({"id": 92, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 50, "input-node-id": 31}}));
-        playing.push(serde_json::json!({"id": 93, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 40, "input-node-id": 50}}));
-        assert_eq!(unconnected_in(&playing, &hp), Some(false));
-        assert_eq!(unconnected_in(&playing, &mic), Some(false));
+        assert_eq!(quiet_in(&dump, &mic), Some(true));
+
+        // Audio running through the chain, even from a combine-stream: not quiet.
+        let mut running = dump.clone();
+        running[0]["info"]["state"] = "running".into();
+        assert_eq!(quiet_in(&running, &hp), Some(false));
+
+        // A paused app is still connected: it would be moved, so not quiet.
+        let mut apps = dump.clone();
+        apps.push(serde_json::json!({"id": 92, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 50, "input-node-id": 31}}));
+        apps.push(serde_json::json!({"id": 93, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 40, "input-node-id": 50}}));
+        assert_eq!(quiet_in(&apps, &hp), Some(false));
+        assert_eq!(quiet_in(&apps, &mic), Some(false));
+
+        // dont-reconnect given as a string counts too.
+        let mut s = dump.clone();
+        s[3]["info"]["props"]["node.dont-reconnect"] = "true".into();
+        assert_eq!(quiet_in(&s, &hp), Some(true));
+
         let gone = Chain { id: "gone".into(), ..Default::default() };
-        assert_eq!(unconnected_in(&dump, &gone), None);
+        assert_eq!(quiet_in(&dump, &gone), None);
     }
 
     #[test]
