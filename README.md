@@ -39,9 +39,16 @@ Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
 
 Ticking **Active** enables and starts `pwfx@<id>.service`. It runs
 `pipewire -c <chain>.conf` next to your main PipeWire daemon and starts with
-PipeWire every time you log in. **Apply** restarts just that chain, so
-the rest of your audio is never interrupted. **Apply automatically** does
-this shortly after every edit, which is handy while tuning an EQ.
+PipeWire every time you log in.
+
+**Apply** sends your changes to the running chain. Changed values (EQ
+frequency, gain and Q, preamp, gain, delay time, plugin controls) are set
+while it plays, with no gap in the sound. Changes to what the chain is made of
+(adding, removing, moving or bypassing an effect or band, a different filter
+type, a new impulse response, the target device or channels) restart that
+chain. That causes a short gap, and apps playing to it may need moving back.
+**Apply automatically** applies shortly after every edit, which is handy
+while tuning an EQ.
 
 **More → Show Generated Configuration** shows the exact config. **More → Save
 as Drop-in** exports it for `~/.config/pipewire/pipewire.conf.d/` if you would
