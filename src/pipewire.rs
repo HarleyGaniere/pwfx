@@ -92,6 +92,25 @@ fn prop<'a>(p: &'a serde_json::Map<String, Value>, key: &str) -> &'a str {
 }
 
 /// Audio sinks and sources, excluding the ones created by this program.
+/// What to call a device in the interface. Loopback and filter nodes made
+/// without a description get one like "loopback-1234-5", which changes every
+/// boot, so those show their node name. Otherwise show the description, with
+/// the node name when it differs, so similar devices can be told apart.
+fn device_label(name: &str, description: &str, nick: &str) -> String {
+    let generic = |d: &str| {
+        d.is_empty()
+            || ["loopback-", "filter-chain-"].iter().any(|p| {
+                d.strip_prefix(p).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '-'))
+            })
+    };
+    let desc = if !generic(description) { description } else if !generic(nick) { nick } else { "" };
+    if desc.is_empty() || desc == name {
+        name.to_string()
+    } else {
+        format!("{desc} ({name})")
+    }
+}
+
 pub fn devices() -> Result<Vec<Device>, String> {
     let mut list = Vec::new();
     for o in pw_dump()? {
@@ -105,13 +124,7 @@ pub fn devices() -> Result<Vec<Device>, String> {
         if name.starts_with("pwfx.") {
             continue;
         }
-        let mut description = prop(p, "node.description").to_string();
-        if description.is_empty() {
-            description = prop(p, "node.nick").to_string();
-        }
-        if description.is_empty() {
-            description = name.clone();
-        }
+        let description = device_label(&name, prop(p, "node.description"), prop(p, "node.nick"));
         list.push(Device { name, description, is_sink });
     }
     list.sort_by_key(|d| d.description.to_lowercase());
@@ -273,5 +286,20 @@ pub fn journal(id: &str, lines: usize) -> String {
         o.stderr
     } else {
         o.stdout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_labels() {
+        assert_eq!(device_label("scarlett_headphones", "loopback-13819-6", ""), "scarlett_headphones");
+        assert_eq!(device_label("scarlett_mic1", "Mic 1", ""), "Mic 1 (scarlett_mic1)");
+        assert_eq!(device_label("x", "", "Nick"), "Nick (x)");
+        assert_eq!(device_label("x", "x", ""), "x");
+        assert_eq!(device_label("eq", "filter-chain-200-31", ""), "eq");
+        assert_eq!(device_label("lb", "loopback-guitar", ""), "loopback-guitar (lb)");
     }
 }
