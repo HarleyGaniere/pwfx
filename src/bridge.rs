@@ -123,15 +123,24 @@ pub struct BackendRust {
     store: Store,
     devices: Vec<Device>,
     states: HashMap<String, State>,
-    /// What each chain looked like when last applied, for live updates.
-    applied: HashMap<String, Chain>,
+    /// What each chain's process is running, for live updates and compacting.
+    applied: HashMap<String, pipewire::Running>,
+    /// Consecutive polls each chain had nothing connected to it.
+    unconnected_polls: HashMap<String, u32>,
 }
 
 impl Default for BackendRust {
     fn default() -> Self {
         let store = Store::load();
         // Chains whose config on disk matches are what is running now.
-        let applied = store.chains.iter().filter(|c| !pipewire::is_dirty(c)).map(|c| (c.id.clone(), c.clone())).collect();
+        let applied = store
+            .chains
+            .iter()
+            .filter_map(|c| {
+                let form = pipewire::running_form(c)?;
+                Some((c.id.clone(), pipewire::Running { chain: c.clone(), form }))
+            })
+            .collect();
         Self {
             chains_json: QString::from("[]"),
             devices_json: QString::from("[]"),
@@ -140,6 +149,7 @@ impl Default for BackendRust {
             devices: Vec::new(),
             states: HashMap::new(),
             applied,
+            unconnected_polls: HashMap::new(),
         }
     }
 }
@@ -321,7 +331,51 @@ impl qobject::Backend {
     fn poll_states(mut self: Pin<&mut Self>) {
         let ids: Vec<String> = self.rust().store.chains.iter().map(|c| c.id.clone()).collect();
         self.as_mut().rust_mut().get_mut().states = pipewire::states(&ids);
+        self.as_mut().compact_unconnected();
         self.publish();
+    }
+
+    /// Bypassed effects first stay in a running chain at neutral values, so
+    /// turning them off and on is instant. Once nothing has been connected to
+    /// the chain for two polls (about 5 seconds), it is restarted without
+    /// them so they cost no CPU. Nothing can be heard or moved by that.
+    fn compact_unconnected(mut self: Pin<&mut Self>) {
+        const POLLS: u32 = 2;
+        let candidates: Vec<pipewire::Running> = self
+            .rust()
+            .applied
+            .values()
+            .filter(|r| {
+                r.form == pipewire::Form::Full
+                    && r.chain.enabled
+                    && self.rust().states.get(&r.chain.id) == Some(&State::Active)
+                    && confgen::can_compact(&r.chain)
+            })
+            .cloned()
+            .collect();
+        for r in candidates {
+            let id = r.chain.id.clone();
+            let quiet = pipewire::is_unconnected(&r.chain) == Some(true);
+            let polls = {
+                let rm = self.as_mut().rust_mut().get_mut();
+                let n = rm.unconnected_polls.entry(id.clone()).or_insert(0);
+                *n = if quiet { *n + 1 } else { 0 };
+                *n
+            };
+            if polls < POLLS {
+                continue;
+            }
+            let result = pipewire::compact(&r.chain);
+            let rm = self.as_mut().rust_mut().get_mut();
+            rm.unconnected_polls.remove(&id);
+            // Either way don't try again until the chain is next applied.
+            rm.applied.insert(id, pipewire::Running { chain: r.chain.clone(), form: pipewire::Form::Compact });
+            let msg = match result {
+                Ok(()) => format!("“{}”: removed the effects that are off, while nothing was playing.", r.chain.name),
+                Err(e) => format!("“{}”: could not remove the effects that are off: {e}", r.chain.name),
+            };
+            self.as_mut().status(qs(msg));
+        }
     }
 
     fn add_chain(mut self: Pin<&mut Self>, direction: &QString, name: &QString) -> i32 {
@@ -345,7 +399,9 @@ impl qobject::Backend {
 
     fn remove_chain(mut self: Pin<&mut Self>, index: i32) {
         let Some(chain) = self.rust().chain(index).cloned() else { return };
-        self.as_mut().rust_mut().get_mut().applied.remove(&chain.id);
+        let r = self.as_mut().rust_mut().get_mut();
+        r.applied.remove(&chain.id);
+        r.unconnected_polls.remove(&chain.id);
         if let Err(e) = pipewire::remove(&chain) {
             self.as_mut().status(qs(e));
         }
@@ -474,13 +530,15 @@ impl qobject::Backend {
         let active = self.rust().states.get(&c.id) == Some(&State::Active);
         let running = self.rust().applied.get(&c.id).cloned();
         let ok = match pipewire::update(running.as_ref(), &c, active) {
-            Ok(how) => {
+            Ok((how, form)) => {
                 let msg = match how {
                     pipewire::Applied::Live => format!("“{}” updated.", c.name),
                     pipewire::Applied::Restarted => format!("“{}” restarted.", c.name),
                     pipewire::Applied::Stopped => format!("“{}” stopped.", c.name),
                 };
-                self.as_mut().rust_mut().get_mut().applied.insert(c.id.clone(), c.clone());
+                let r = self.as_mut().rust_mut().get_mut();
+                r.applied.insert(c.id.clone(), pipewire::Running { chain: c.clone(), form });
+                r.unconnected_polls.remove(&c.id);
                 self.as_mut().status(qs(msg));
                 true
             }

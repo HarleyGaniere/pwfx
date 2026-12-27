@@ -52,7 +52,13 @@ while it plays, with no gap in the sound. Changes to what the chain is made of
 new impulse response, the target device or channels) restart that chain.
 Bypassing an EQ band, an equalizer, a gain or a delay doesn't, unless the
 equalizer has an active low pass, high pass, notch, band pass or all pass
-band. Bypassing a plugin or convolver does. That causes a short gap, and apps playing to it may need moving back.
+band. Bypassing a plugin or convolver does.
+
+Effects and bands you turn off first stay in the running chain at 0 dB, so
+turning them off and on is instant. They still use a little CPU. Once no app
+has been connected to the chain for about 5 seconds, it is restarted without
+them, which can't be heard and moves no apps. After that, turning one back
+on restarts the chain. That causes a short gap, and apps playing to it may need moving back.
 **Apply automatically** applies shortly after every edit, which is handy
 while tuning an EQ.
 

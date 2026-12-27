@@ -15,6 +15,16 @@ fn num(v: f64) -> String {
     }
 }
 
+/// How bypassed (turned off) effects and EQ bands are generated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Kept in the chain with neutral values where possible, so turning them
+    /// on and off changes values in the running chain instead of restarting.
+    Full,
+    /// Left out, so they cost no CPU. Used once the chain is quiet.
+    Compact,
+}
+
 #[derive(Clone, Debug, Default)]
 struct Node {
     kind: &'static str,
@@ -90,13 +100,13 @@ fn neutral_bypass(e: &Effect) -> bool {
     }
 }
 
-fn build_eq(e: &Effect, prefix: &str, ch: usize, bypass: bool) -> Stage {
+fn build_eq(e: &Effect, prefix: &str, ch: usize, bypass: bool, form: Form) -> Stage {
     // The preamp node is kept at 0 dB too, so the node layout (and so the
     // running chain) doesn't change when it is moved off 0 dB.
     let mut nodes = vec![gain_node(if bypass { 0.0 } else { e.preamp })];
     // Disabled peaking and shelf bands stay in at 0 dB, so switching them
     // on and off doesn't restart the chain.
-    for b in e.bands.iter().filter(|b| b.enabled || gain_band(&b.kind)) {
+    for b in e.bands.iter().filter(|b| b.enabled || (form == Form::Full && gain_band(&b.kind))) {
         let gain = if bypass || !b.enabled { 0.0 } else { b.gain };
         let mut n = Node::builtin(&format!("bq_{}", b.kind));
         n.control = vec![("Freq".into(), b.freq), ("Q".into(), b.q), ("Gain".into(), gain)];
@@ -179,9 +189,9 @@ fn build_plugin(e: &Effect, prefix: &str, ch: usize) -> Stage {
 }
 
 /// Builds an effect; `bypass` builds it with neutral values (see `neutral_bypass`).
-fn build_effect(e: &Effect, prefix: &str, ch: usize, bypass: bool) -> Stage {
+fn build_effect(e: &Effect, prefix: &str, ch: usize, bypass: bool, form: Form) -> Stage {
     match e.kind.as_str() {
-        "eq" => build_eq(e, prefix, ch, bypass),
+        "eq" => build_eq(e, prefix, ch, bypass, form),
         "convolver" => build_convolver(e, prefix, ch),
         "delay" => build_delay(e, prefix, ch, bypass),
         "gain" => build_gain(e, prefix, ch, bypass),
@@ -191,13 +201,17 @@ fn build_effect(e: &Effect, prefix: &str, ch: usize, bypass: bool) -> Stage {
 }
 
 fn graph(chain: &Chain) -> Stage {
+    graph_in(chain, Form::Full)
+}
+
+fn graph_in(chain: &Chain, form: Form) -> Stage {
     let ch = chain.positions().len();
     let mut all: Option<Stage> = None;
     for (i, e) in chain.effects.iter().enumerate() {
-        if !e.enabled && !neutral_bypass(e) {
+        if !e.enabled && (form == Form::Compact || !neutral_bypass(e)) {
             continue;
         }
-        let st = build_effect(e, &format!("fx{i}"), ch, !e.enabled);
+        let st = build_effect(e, &format!("fx{i}"), ch, !e.enabled, form);
         if st.nodes.is_empty() {
             continue;
         }
@@ -217,9 +231,9 @@ fn graph(chain: &Chain) -> Stage {
     all.unwrap_or_else(|| serial("passthrough", ch, &[Node::builtin("copy")]))
 }
 
-fn module_args(chain: &Chain, i1: &str, values: bool) -> String {
+fn module_args(chain: &Chain, i1: &str, values: bool, form: Form) -> String {
     let pos = chain.positions();
-    let g = graph(chain);
+    let g = graph_in(chain, form);
     let i2 = format!("{i1}    ");
     let i3 = format!("{i2}    ");
     let i4 = format!("{i3}    ");
@@ -296,10 +310,10 @@ fn module_args(chain: &Chain, i1: &str, values: bool) -> String {
     s
 }
 
-fn module_entry(chain: &Chain, values: bool) -> String {
+fn module_entry(chain: &Chain, values: bool, form: Form) -> String {
     format!(
         "    {{ name = libpipewire-module-filter-chain\n        flags = [ nofail ]\n        args = {{\n{}        }}\n    }}\n",
-        module_args(chain, "            ", values)
+        module_args(chain, "            ", values, form)
     )
 }
 
@@ -312,31 +326,41 @@ fn header(chain: &Chain) -> String {
 
 /// A complete config, run with `pipewire -c <file>`.
 pub fn standalone(chain: &Chain) -> String {
-    standalone_with(chain, true)
+    standalone_in(chain, Form::Full)
+}
+
+pub fn standalone_in(chain: &Chain, form: Form) -> String {
+    standalone_with(chain, true, form)
 }
 
 /// The config without control values. Two chains with the same layout differ
 /// only in control values, which can be changed while the chain runs.
-pub fn layout(chain: &Chain) -> String {
-    standalone_with(chain, false)
+pub fn layout(chain: &Chain, form: Form) -> String {
+    standalone_with(chain, false, form)
+}
+
+/// Whether the compact form leaves anything out.
+pub fn can_compact(chain: &Chain) -> bool {
+    layout(chain, Form::Full) != layout(chain, Form::Compact)
 }
 
 /// Every control as ("node:control", value), in graph order.
-pub fn controls(chain: &Chain) -> Vec<(String, f64)> {
-    graph(chain)
+pub fn controls(chain: &Chain, form: Form) -> Vec<(String, f64)> {
+    graph_in(chain, form)
         .nodes
         .iter()
         .flat_map(|n| n.control.iter().map(|(k, v)| (port(&n.name, k), *v)))
         .collect()
 }
 
-/// The controls of `new` that differ from `old`, when both have the same layout.
-pub fn changed_controls(old: &Chain, new: &Chain) -> Option<Vec<(String, f64)>> {
-    if layout(old) != layout(new) {
+/// The controls of `new` that differ from `old`, when both have the same
+/// layout in `form`.
+pub fn changed_controls(old: &Chain, new: &Chain, form: Form) -> Option<Vec<(String, f64)>> {
+    if layout(old, form) != layout(new, form) {
         return None;
     }
-    let before = controls(old);
-    Some(controls(new).into_iter().zip(before).filter(|(n, o)| n.1 != o.1).map(|(n, _)| n).collect())
+    let before = controls(old, form);
+    Some(controls(new, form).into_iter().zip(before).filter(|(n, o)| n.1 != o.1).map(|(n, _)| n).collect())
 }
 
 /// The SPA JSON value for `pw-cli set-param <node> Props`.
@@ -350,7 +374,7 @@ pub fn props_param(values: &[(String, f64)]) -> String {
     format!("{{ params = [ {} ] }}", list.join(" "))
 }
 
-fn standalone_with(chain: &Chain, values: bool) -> String {
+fn standalone_with(chain: &Chain, values: bool, form: Form) -> String {
     let mut s = header(chain);
     s += "context.properties = {\n    log.level = 0\n}\n\n";
     s += "context.spa-libs = {\n    audio.convert.* = audioconvert/libspa-audioconvert\n    support.*       = support/libspa-support\n}\n\n";
@@ -359,14 +383,14 @@ fn standalone_with(chain: &Chain, values: bool) -> String {
     s += "    { name = libpipewire-module-protocol-native }\n";
     s += "    { name = libpipewire-module-client-node }\n";
     s += "    { name = libpipewire-module-adapter }\n";
-    s += &module_entry(chain, values);
+    s += &module_entry(chain, values, form);
     s += "]\n";
     s
 }
 
 /// Only the filter-chain module, for `~/.config/pipewire/pipewire.conf.d/`.
 pub fn drop_in(chain: &Chain) -> String {
-    format!("{}context.modules = [\n{}]\n", header(chain), module_entry(chain, true))
+    format!("{}context.modules = [\n{}]\n", header(chain), module_entry(chain, true, Form::Full))
 }
 
 #[cfg(test)]
@@ -457,14 +481,14 @@ mod tests {
         b.effects[0].preamp = -3.0; // off 0 dB: still the same nodes
         b.effects[1].gain_db = 2.0;
         b.effects[2].delay_ms = 25.0;
-        let changed = changed_controls(&a, &b).expect("same layout");
+        let changed = changed_controls(&a, &b, Form::Full).expect("same layout");
         let names: Vec<&str> = changed.iter().map(|(k, _)| k.as_str()).collect();
         assert!(names.contains(&"fx0_c0_1:Freq") && names.contains(&"fx0_c1_1:Freq"));
         assert!(names.contains(&"fx0_c0_0:Gain"));
         assert!(names.contains(&"fx1_c1_0:Gain"));
         assert!(changed.contains(&("fx2_c0_0:Delay (s)".to_string(), 0.025)));
         assert_eq!(changed.len(), 8); // 4 controls x 2 channels
-        assert_eq!(changed_controls(&a, &a), Some(vec![]));
+        assert_eq!(changed_controls(&a, &a, Form::Full), Some(vec![]));
     }
 
     #[test]
@@ -473,18 +497,18 @@ mod tests {
         a.effects.push(Effect::new("eq"));
         let mut b = a.clone();
         b.effects[0].bands[0].kind = "lowshelf".into();
-        assert_eq!(changed_controls(&a, &b), None);
+        assert_eq!(changed_controls(&a, &b, Form::Full), None);
         let mut lp = a.clone();
         lp.effects[0].bands[0].kind = "lowpass".into();
         let mut b = lp.clone();
         b.effects[0].bands[0].enabled = false;
-        assert_eq!(changed_controls(&lp, &b), None);
+        assert_eq!(changed_controls(&lp, &b, Form::Full), None);
         let mut b = a.clone();
         b.effects.push(Effect::new("gain"));
-        assert_eq!(changed_controls(&a, &b), None);
+        assert_eq!(changed_controls(&a, &b, Form::Full), None);
         let mut b = a.clone();
         b.target = "scarlett_headphones".into();
-        assert_eq!(changed_controls(&a, &b), None);
+        assert_eq!(changed_controls(&a, &b, Form::Full), None);
     }
 
     #[test]
@@ -504,24 +528,57 @@ mod tests {
         // A bypassed band: gain 0, same nodes.
         let mut b = a.clone();
         b.effects[0].bands[0].enabled = false;
-        let ch = changed_controls(&a, &b).expect("band bypass is live");
+        let ch = changed_controls(&a, &b, Form::Full).expect("band bypass is live");
         assert!(ch.iter().all(|(k, v)| k.ends_with(":Gain") && *v == 0.0) && ch.len() == 2);
         // A bypassed EQ and gain: everything at 0 dB, same nodes.
         let mut b = a.clone();
         b.effects[0].enabled = false;
         b.effects[1].enabled = false;
-        let ch = changed_controls(&a, &b).expect("effect bypass is live");
+        let ch = changed_controls(&a, &b, Form::Full).expect("effect bypass is live");
         assert!(ch.iter().all(|(_, v)| *v == 0.0) && ch.len() == 6);
         // A lowpass band can't be made flat, so that EQ is removed (restart).
         let mut c = a.clone();
         c.effects[0].bands[0].kind = "lowpass".into();
         let mut d = c.clone();
         d.effects[0].enabled = false;
-        assert_eq!(changed_controls(&c, &d), None);
+        assert_eq!(changed_controls(&c, &d, Form::Full), None);
         assert_eq!(graph(&d).nodes.len(), 2); // only the gain effect
         // A disabled lowpass band is left out entirely.
         let mut d = c.clone();
         d.effects[0].bands[0].enabled = false;
         assert_eq!(graph(&d).nodes.len(), 2 + 2);
+    }
+
+    #[test]
+    fn compact_leaves_out_what_is_off() {
+        let mut a = chain();
+        let mut eq = Effect::new("eq");
+        eq.bands.push(EqBand { kind: "peaking".into(), freq: 200.0, gain: 3.0, q: 1.0, enabled: false });
+        a.effects.push(eq);
+        let mut off = Effect::new("gain");
+        off.enabled = false;
+        a.effects.push(off);
+        let mut zero = Effect::new("gain"); // on, at 0 dB: kept
+        zero.gain_db = 0.0;
+        a.effects.push(zero);
+        assert!(can_compact(&a));
+        let full = graph_in(&a, Form::Full);
+        let compact = graph_in(&a, Form::Compact);
+        // Full per channel: preamp, 2 bands, off gain, 0 dB gain. Compact drops the off band and gain.
+        assert_eq!(full.nodes.len(), 2 * 5);
+        assert_eq!(compact.nodes.len(), 2 * 3);
+        assert!(compact.links.contains(&("fx0_c0_1:Out".into(), "fx2_c0_0:In".into())));
+        // Values still change live inside the compact form.
+        let mut b = a.clone();
+        b.effects[0].bands[0].gain = -2.0;
+        assert_eq!(changed_controls(&a, &b, Form::Compact).map(|v| v.len()), Some(2));
+        // Turning something back on changes the compact layout.
+        let mut b = a.clone();
+        b.effects[1].enabled = true;
+        assert_eq!(changed_controls(&a, &b, Form::Compact), None);
+        // Nothing to leave out.
+        let mut c = chain();
+        c.effects.push(Effect::new("eq"));
+        assert!(!can_compact(&c));
     }
 }

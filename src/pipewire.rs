@@ -216,9 +216,19 @@ fn ensure_unit() -> Result<(), String> {
 }
 
 /// Writes the chain's config, then starts or stops its service.
-fn write_conf(chain: &Chain) -> Result<(), String> {
+pub use confgen::Form;
+
+/// What a chain's process was last started or updated with.
+#[derive(Clone, Debug)]
+pub struct Running {
+    pub chain: Chain,
+    pub form: Form,
+}
+
+fn write_conf(chain: &Chain, form: Form) -> Result<(), String> {
     let path = chain_conf_path(&chain.id);
-    write_atomic(&path, confgen::standalone(chain).as_bytes()).map_err(|e| format!("Could not write {}: {e}", path.display()))
+    write_atomic(&path, confgen::standalone_in(chain, form).as_bytes())
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
 /// How a chain's changes reached PipeWire.
@@ -230,26 +240,53 @@ pub enum Applied {
     Stopped,
 }
 
-/// Applies `chain`. When `running` (what was last applied) is active and has
-/// the same layout, only the changed control values are sent, so audio keeps
-/// playing. Anything else (new or removed effects, a different filter type,
-/// a new impulse response, ...) restarts the chain.
-pub fn update(running: Option<&Chain>, chain: &Chain, active: bool) -> Result<Applied, String> {
-    if let (true, true, Some(old)) = (active, chain.enabled, running) {
-        if let Some(values) = confgen::changed_controls(old, chain) {
+/// Applies `chain` and returns how, and the form it now runs in. When
+/// `running` is active and has the same layout, only the changed control
+/// values are sent, so audio keeps playing. Anything else (new or removed
+/// effects, a different filter type, a new impulse response, ...) restarts
+/// the chain, in the full form so that turning things off stays live.
+pub fn update(running: Option<&Running>, chain: &Chain, active: bool) -> Result<(Applied, Form), String> {
+    if let (true, true, Some(r)) = (active, chain.enabled, running) {
+        if let Some(values) = confgen::changed_controls(&r.chain, chain, r.form) {
             // Retry once: right after a restart the chain may not be ready yet.
             let sent = set_controls(chain, &values).is_ok() || {
                 std::thread::sleep(std::time::Duration::from_millis(400));
                 set_controls(chain, &values).is_ok()
             };
             if sent {
-                write_conf(chain)?;
-                return Ok(Applied::Live);
+                write_conf(chain, r.form)?;
+                return Ok((Applied::Live, r.form));
             }
         }
     }
-    apply(chain)?;
-    Ok(if chain.enabled { Applied::Restarted } else { Applied::Stopped })
+    apply(chain, Form::Full)?;
+    Ok((if chain.enabled { Applied::Restarted } else { Applied::Stopped }, Form::Full))
+}
+
+/// Restarts the chain without its bypassed effects and bands. Only done
+/// while nothing is connected to it, so the restart can't be heard and no
+/// app gets moved to another device.
+pub fn compact(chain: &Chain) -> Result<(), String> {
+    apply(chain, Form::Compact)
+}
+
+/// Whether no app is connected to the chain: nothing playing into an output
+/// chain, nothing recording from an input chain. None if PipeWire can't be asked.
+pub fn is_unconnected(chain: &Chain) -> Option<bool> {
+    unconnected_in(&pw_dump().ok()?, chain)
+}
+
+fn unconnected_in(dump: &[Value], chain: &Chain) -> Option<bool> {
+    let name = chain.node_name();
+    let id = dump.iter().find_map(|o| (prop(node_props(o)?, "node.name") == name).then(|| o.get("id")?.as_i64())?)?;
+    // Apps play into an output chain's sink, and record from an input chain's
+    // source. Links the other way (level meters on a sink's monitor) don't count.
+    let side = if chain.is_output() { "input-node-id" } else { "output-node-id" };
+    let connected = dump.iter().any(|o| {
+        o.get("type").and_then(Value::as_str) == Some("PipeWire:Interface:Link")
+            && o.get("info").and_then(|i| i.get(side)).and_then(Value::as_i64) == Some(id)
+    });
+    Some(!connected)
 }
 
 /// Changes control values of the running chain with `pw-cli set-param`.
@@ -267,8 +304,8 @@ fn set_controls(chain: &Chain, values: &[(String, f64)]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn apply(chain: &Chain) -> Result<(), String> {
-    write_conf(chain)?;
+pub fn apply(chain: &Chain, form: Form) -> Result<(), String> {
+    write_conf(chain, form)?;
     let path = chain_conf_path(&chain.id);
     if !systemd_available() {
         return Err(format!(
@@ -301,7 +338,13 @@ pub fn remove(chain: &Chain) -> Result<(), String> {
 
 /// True when the config on disk differs from what the chain would generate.
 pub fn is_dirty(chain: &Chain) -> bool {
-    std::fs::read_to_string(chain_conf_path(&chain.id)).ok() != Some(confgen::standalone(chain))
+    running_form(chain).is_none()
+}
+
+/// The form of the config on disk, if it was generated from `chain`.
+pub fn running_form(chain: &Chain) -> Option<Form> {
+    let text = std::fs::read_to_string(chain_conf_path(&chain.id)).ok()?;
+    [Form::Full, Form::Compact].into_iter().find(|f| text == confgen::standalone_in(chain, *f))
 }
 
 pub fn states(ids: &[String]) -> HashMap<String, State> {
@@ -342,6 +385,33 @@ pub fn journal(id: &str, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unconnected_chains() {
+        let dump: Vec<Value> = serde_json::from_str(
+            r#"[
+            {"id": 31, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "pwfx.hp"}}},
+            {"id": 40, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "pwfx.mic"}}},
+            {"id": 50, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "firefox"}}},
+            {"id": 90, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 31, "input-node-id": 77}},
+            {"id": 91, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 50, "input-node-id": 40}}
+        ]"#,
+        )
+        .unwrap();
+        let hp = Chain { id: "hp".into(), direction: "output".into(), ..Default::default() };
+        let mic = Chain { id: "mic".into(), direction: "input".into(), ..Default::default() };
+        // Only a monitor link leaves the sink: nothing plays into it.
+        assert_eq!(unconnected_in(&dump, &hp), Some(true));
+        // Something links into the source's node, but that isn't recording from it.
+        assert_eq!(unconnected_in(&dump, &mic), Some(true));
+        let mut playing = dump.clone();
+        playing.push(serde_json::json!({"id": 92, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 50, "input-node-id": 31}}));
+        playing.push(serde_json::json!({"id": 93, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 40, "input-node-id": 50}}));
+        assert_eq!(unconnected_in(&playing, &hp), Some(false));
+        assert_eq!(unconnected_in(&playing, &mic), Some(false));
+        let gone = Chain { id: "gone".into(), ..Default::default() };
+        assert_eq!(unconnected_in(&dump, &gone), None);
+    }
 
     #[test]
     fn device_labels() {
