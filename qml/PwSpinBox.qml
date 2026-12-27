@@ -9,7 +9,7 @@ import QtQuick.Templates as T
 // It has its own text field because KDE's style commits the value on every
 // keystroke: typing "200" into a 10..24000 Hz field gave 2 Hz, clamped to 10,
 // before the next digit. Here typed text is committed on Enter or when the
-// field loses focus, and Escape reverts it.
+// field loses focus.
 SpinBox {
     id: control
 
@@ -83,7 +83,6 @@ SpinBox {
 
         onEditingFinished: control.commitText()
         onActiveFocusChanged: if (activeFocus) selectAll()
-        Keys.onEscapePressed: (event) => { control.resetText(); selectAll(); event.accepted = true }
 
         Accessible.name: control.Accessible.name
         Accessible.description: control.Accessible.description

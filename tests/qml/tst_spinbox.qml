@@ -60,14 +60,6 @@ Item {
             compare(box.realValue, 24000)
         }
 
-        function test_escape_reverts() {
-            type("300")
-            keyClick(Qt.Key_Escape)
-            compare(box.contentItem.text, "100.0 Hz")
-            other.forceActiveFocus()
-            compare(box.received.length, 0)
-        }
-
         function test_follows_outside_changes() {
             type("250")
             keyClick(Qt.Key_Return)
