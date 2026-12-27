@@ -16,16 +16,16 @@ jobs:
       - uses: actions/checkout@v5
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
-          bundle: pipewire-effects.flatpak
-          manifest-path: flatpak/io.github.HarleyGaniere.PipeWireEffects.yml
+          bundle: pwfx.flatpak
+          manifest-path: flatpak/io.github.HarleyGaniere.pwfx.yml
           cache-key: flatpak-builder-${{ github.sha }}
       - name: Check that the interface loads
         run: |
           [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
           set +e
-          flatpak install --user -y --noninteractive pipewire-effects.flatpak
+          flatpak install --user -y --noninteractive pwfx.flatpak
           timeout 20 flatpak run --env=QT_QPA_PLATFORM=offscreen \
-            io.github.HarleyGaniere.PipeWireEffects > run.log 2>&1
+            io.github.HarleyGaniere.pwfx > run.log 2>&1
           status=$?
           cat run.log
           if [ $status -ne 124 ]; then

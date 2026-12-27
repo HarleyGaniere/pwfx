@@ -12,7 +12,7 @@ ApplicationWindow {
     minimumWidth: 760
     minimumHeight: 520
     visible: true
-    title: qsTr("PipeWire Effects")
+    title: qsTr("pwfx")
 
     property var chains: JSON.parse(Backend.chainsJson)
     property var devices: JSON.parse(Backend.devicesJson)
@@ -281,8 +281,8 @@ ApplicationWindow {
 
     MessageDialog {
         id: aboutDialog
-        title: qsTr("About PipeWire Effects")
-        text: qsTr("PipeWire Effects %1").arg(Qt.application.version)
+        title: qsTr("About pwfx")
+        text: qsTr("pwfx %1").arg(Qt.application.version)
         informativeText: qsTr("Adds equalizers, impulse responses and LADSPA/LV2 plugins to PipeWire devices "
                               + "using the filter-chain module.\n\nEach chain runs as the systemd user service "
                               + "pwfx@<name> and starts together with PipeWire.\n\nConfiguration: %1")

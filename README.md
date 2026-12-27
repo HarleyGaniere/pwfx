@@ -1,7 +1,10 @@
-# PipeWire Effects
+# pwfx
 
 A desktop app for adding equalizers, impulse responses (convolution) and
 LADSPA/LV2 plugins to PipeWire devices.
+
+pwfx is an independent project. It is not made by or affiliated with the
+PipeWire project.
 
 It is written in Rust, with a Qt Quick (QML) interface built on
 [CXX-Qt](https://github.com/KDAB/cxx-qt). On KDE Plasma the controls use
@@ -91,28 +94,28 @@ flatpak install --user flathub org.flatpak.Builder
 Then build and install from the repository folder:
 
 ```bash
-git clone https://github.com/HarleyGaniere/pipewire-effects.git
+git clone https://github.com/HarleyGaniere/pwfx.git
 ```
 
 ```bash
-cd pipewire-effects
+cd pwfx
 ```
 
 ```bash
-flatpak run org.flatpak.Builder --user --install --install-deps-from=flathub --force-clean build-dir flatpak/io.github.HarleyGaniere.PipeWireEffects.yml
+flatpak run org.flatpak.Builder --user --install --install-deps-from=flathub --force-clean build-dir flatpak/io.github.HarleyGaniere.pwfx.yml
 ```
 
-Run it from the menu (**PipeWire Effects**) or with:
+Run it from the menu (**pwfx**) or with:
 
 ```bash
-flatpak run io.github.HarleyGaniere.PipeWireEffects
+flatpak run io.github.HarleyGaniere.pwfx
 ```
 
 Every push also builds a bundle on GitHub Actions (**Actions → Flatpak →
 Artifacts**). Install a downloaded bundle with:
 
 ```bash
-flatpak install --user pipewire-effects.flatpak
+flatpak install --user pwfx.flatpak
 ```
 
 About the sandbox: the chains run as PipeWire processes on the host, under
@@ -185,11 +188,11 @@ cargo install --path .
 ```
 
 ```bash
-install -Dm644 data/io.github.HarleyGaniere.PipeWireEffects.desktop ~/.local/share/applications/io.github.HarleyGaniere.PipeWireEffects.desktop
+install -Dm644 data/io.github.HarleyGaniere.pwfx.desktop ~/.local/share/applications/io.github.HarleyGaniere.pwfx.desktop
 ```
 
 ```bash
-install -Dm644 data/io.github.HarleyGaniere.PipeWireEffects.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.HarleyGaniere.PipeWireEffects.svg
+install -Dm644 data/io.github.HarleyGaniere.pwfx.svg ~/.local/share/icons/hicolor/scalable/apps/io.github.HarleyGaniere.pwfx.svg
 ```
 
 `cargo install` puts `pwfx` in `~/.cargo/bin`, which must be on your `PATH`

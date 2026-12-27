@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=PipeWire Effects
+Name=pwfx
 GenericName=Audio Effects
 Comment=Add equalizers, impulse responses and plugins to PipeWire devices
 Exec=pwfx
-Icon=io.github.HarleyGaniere.PipeWireEffects
+Icon=io.github.HarleyGaniere.pwfx
 Terminal=false
 Categories=AudioVideo;Audio;Mixer;Qt;
 Keywords=equalizer;eq;convolver;impulse;pipewire;ladspa;lv2;filter;

@@ -29,7 +29,7 @@ fn main() {
         app.as_mut().set_application_name(&QString::from("pwfx"));
         app.as_mut().set_organization_name(&QString::from("pwfx"));
         app.as_mut().set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
-        app.as_mut().set_application_display_name(&QString::from("PipeWire Effects"));
+        app.as_mut().set_application_display_name(&QString::from("pwfx"));
     }
     choose_style();
 

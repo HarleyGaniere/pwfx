@@ -1,5 +1,5 @@
 [package]
-name = "pipewire-effects"
+name = "pwfx"
 version = "1.0.0"
 edition = "2021"
 description = "Add equalizers, impulse responses and LADSPA/LV2 plugins to PipeWire devices"

@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn ir_library() {
-        let base = std::env::temp_dir().join(format!("pwfx-test-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("pwfx-ir-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (dl, lib) = (base.join("Downloads"), base.join("ir"));
         std::fs::create_dir_all(&dl).unwrap();

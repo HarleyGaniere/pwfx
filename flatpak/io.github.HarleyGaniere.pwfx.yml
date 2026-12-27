@@ -1,4 +1,4 @@
-app-id: io.github.HarleyGaniere.PipeWireEffects
+app-id: io.github.HarleyGaniere.pwfx
 runtime: org.kde.Platform
 runtime-version: '6.11'
 sdk: org.kde.Sdk
@@ -25,10 +25,10 @@ finish-args:
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
-    CARGO_HOME: /run/build/pipewire-effects/cargo
+    CARGO_HOME: /run/build/pwfx/cargo
     CARGO_NET_OFFLINE: 'true'
 modules:
-  - name: pipewire-effects
+  - name: pwfx
     buildsystem: simple
     build-commands:
       - cargo --offline build --release
