@@ -3,12 +3,18 @@ import QtQuick.Controls
 import org.pwfx
 
 // Frequency response of an equalizer. The curve is computed in Rust (Backend.eqResponse).
+// Drag a band's point to change its frequency and gain, scroll over it to
+// change its Q, and double-click empty space to add a band there.
 Canvas {
     id: graph
 
     property var effect: null
     property int selectedBand: -1
     signal bandClicked(int band)
+    /// A point was dragged; `done` is true when the mouse is released.
+    signal bandDragged(int band, real freq, real gain, bool done)
+    signal bandQChanged(int band, real q)
+    signal addBandAt(real freq, real gain)
 
     implicitHeight: 200
     antialiasing: true
@@ -23,23 +29,98 @@ Canvas {
     property var handles: []
     property real leftMargin: 34
     property real range: 12
+    // Plot area, from the last paint.
+    property real plotTop: 8
+    property real plotW: 10
+    property real plotH: 10
+    // While dragging, the dB scale stays put so the point doesn't jump.
+    property bool dragging: false
 
     function xOf(f, plotW) { return leftMargin + plotW * Math.log(f / fMin) / Math.log(fMax / fMin) }
+    function freqAt(x) {
+        const t = Math.max(0, Math.min(1, (x - leftMargin) / plotW))
+        return fMin * Math.pow(fMax / fMin, t)
+    }
+    function dbAt(y) { return (plotTop + plotH / 2 - y) / (plotH / 2) * range }
+    function hasGain(t) { return t === "peaking" || t === "lowshelf" || t === "highshelf" }
+    function round1(v) { return Math.round(v * 10) / 10 }
+
+    function handleAt(x, y) {
+        let best = -1, bestDist = 14
+        for (let i = 0; i < handles.length; ++i) {
+            const h = handles[i]
+            if (!h) continue
+            const d = Math.hypot(h.x - x, h.y - y)
+            if (d < bestDist) { best = i; bestDist = d }
+        }
+        return best
+    }
 
     function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 
     MouseArea {
+        id: mouseArea
         anchors.fill: parent
-        onClicked: (mouse) => {
-            let best = -1, bestDist = 14
-            for (let i = 0; i < graph.handles.length; ++i) {
-                const h = graph.handles[i]
-                if (!h) continue
-                const d = Math.hypot(h.x - mouse.x, h.y - mouse.y)
-                if (d < bestDist) { best = i; bestDist = d }
+        hoverEnabled: true
+        preventStealing: true
+        cursorShape: band >= 0 || hoverBand >= 0 ? Qt.SizeAllCursor : Qt.CrossCursor
+
+        property int band: -1
+        property int hoverBand: -1
+        property real startGain: 0
+        property real startDb: 0
+
+        function drag(mouse, done) {
+            const b = graph.effect.bands[band]
+            const f = Math.round(Math.max(graph.fMin, Math.min(graph.fMax, graph.freqAt(mouse.x))))
+            const g = graph.hasGain(b.type)
+                ? graph.round1(Math.max(-30, Math.min(30, startGain + graph.dbAt(mouse.y) - startDb)))
+                : b.gain
+            graph.bandDragged(band, f, g, done)
+        }
+
+        onPressed: (mouse) => {
+            band = graph.handleAt(mouse.x, mouse.y)
+            if (band < 0)
+                return
+            graph.bandClicked(band)
+            startGain = graph.effect.bands[band].gain
+            startDb = graph.dbAt(mouse.y)
+            graph.dragging = true
+        }
+        onPositionChanged: (mouse) => {
+            if (pressed && band >= 0)
+                drag(mouse, false)
+            else if (!pressed)
+                hoverBand = graph.handleAt(mouse.x, mouse.y)
+        }
+        onReleased: (mouse) => {
+            if (band >= 0)
+                drag(mouse, true)
+            band = -1
+            graph.dragging = false
+            graph.requestPaint()
+        }
+        onCanceled: {
+            band = -1
+            graph.dragging = false
+            graph.requestPaint()
+        }
+        onDoubleClicked: (mouse) => {
+            if (graph.handleAt(mouse.x, mouse.y) < 0)
+                graph.addBandAt(Math.round(graph.freqAt(mouse.x)),
+                                graph.round1(Math.max(-30, Math.min(30, graph.dbAt(mouse.y)))))
+        }
+        onWheel: (wheel) => {
+            let b = graph.handleAt(wheel.x, wheel.y)
+            if (b < 0)
+                b = graph.selectedBand
+            if (b < 0 || !graph.effect || b >= graph.effect.bands.length || wheel.angleDelta.y === 0) {
+                wheel.accepted = false
+                return
             }
-            if (best >= 0)
-                graph.bandClicked(best)
+            const q = graph.effect.bands[b].q * Math.pow(1.1, wheel.angleDelta.y / 120)
+            graph.bandQChanged(b, Math.round(Math.max(0.05, Math.min(30, q)) * 100) / 100)
         }
     }
 
@@ -51,6 +132,9 @@ Canvas {
         const bottomMargin = 18, topMargin = 8, rightMargin = 10
         const plotW = Math.max(10, w - leftMargin - rightMargin)
         const plotH = Math.max(10, h - topMargin - bottomMargin)
+        graph.plotTop = topMargin
+        graph.plotW = plotW
+        graph.plotH = plotH
 
         ctx.fillStyle = pal.base
         ctx.strokeStyle = pal.mid
@@ -68,7 +152,8 @@ Canvas {
                                                 selectedBand, samples))
         let peak = 6
         for (const v of r.total) peak = Math.max(peak, Math.abs(v))
-        range = Math.min(48, Math.ceil(peak / 6) * 6)
+        if (!dragging)
+            range = Math.min(48, Math.ceil(peak / 6) * 6)
         const yOf = (db) => topMargin + plotH / 2 - Math.max(-range, Math.min(range, db)) / range * plotH / 2
 
         // Grid and labels

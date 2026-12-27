@@ -41,12 +41,18 @@ Ticking **Active** enables and starts `pwfx@<id>.service`. It runs
 `pipewire -c <chain>.conf` next to your main PipeWire daemon and starts with
 PipeWire every time you log in.
 
+In the equalizer, drag a point on the graph to change that band's
+frequency and gain, scroll over it to change its Q, and double-click empty
+space to add a band there.
+
 **Apply** sends your changes to the running chain. Changed values (EQ
 frequency, gain and Q, preamp, gain, delay time, plugin controls) are set
 while it plays, with no gap in the sound. Changes to what the chain is made of
-(adding, removing, moving or bypassing an effect or band, a different filter
-type, a new impulse response, the target device or channels) restart that
-chain. That causes a short gap, and apps playing to it may need moving back.
+(adding, removing or moving an effect or band, a different filter type, a
+new impulse response, the target device or channels) restart that chain.
+Bypassing an EQ band, an equalizer, a gain or a delay doesn't, unless the
+equalizer has an active low pass, high pass, notch, band pass or all pass
+band. Bypassing a plugin or convolver does. That causes a short gap, and apps playing to it may need moving back.
 **Apply automatically** applies shortly after every edit, which is handy
 while tuning an EQ.
 
@@ -192,6 +198,11 @@ cargo test
   already installs. Elsewhere the app falls back to Qt's Fusion style.
 - Optional: LADSPA plugins (e.g. `swh-plugins`, `calf`, `bs2b-ladspa`); LV2
   plugins plus the lilv utilities (`lilv-utils` / `lilv`) for the LV2 browser
+- For a limiter (keeps loud audio from getting louder than a set level):
+  the Fast Lookahead Limiter from `swh-plugins` (LADSPA, settings in dB), or
+  the LSP Limiter from Linux Studio Plugins (`lsp-plugins`, more modes; its
+  threshold is a linear gain, 0.5 ≈ −6 dB, and turn **Gain boost** off if it
+  should only turn audio down)
 
 ## Troubleshooting
 

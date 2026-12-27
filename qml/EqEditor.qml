@@ -42,6 +42,41 @@ ColumnLayout {
         touch()
     }
 
+    // Dragging on the graph: redraw on every move, but send changes on at
+    // most every 150 ms, and once more on release.
+    property bool dragPending: false
+    Timer {
+        id: dragPush
+        interval: 150
+        onTriggered: if (editor.dragPending) { editor.dragPending = false; editor.modified() }
+    }
+
+    function dragBand(i, freq, gain, done) {
+        const b = Object.assign({}, effect.bands[i], { freq: freq, gain: gain })
+        const bands = effect.bands.slice()
+        bands[i] = b
+        effect.bands = bands
+        selectedBand = i
+        effect = Object.assign({}, effect)
+        if (done) {
+            dragPush.stop()
+            dragPending = false
+            modified()
+        } else {
+            dragPending = true
+            if (!dragPush.running)
+                dragPush.start()
+        }
+    }
+
+    function addBandAt(freq, gain) {
+        const bands = effect.bands.slice()
+        bands.push({ type: "peaking", freq: freq, gain: gain, q: 1, enabled: true })
+        effect.bands = bands
+        selectedBand = bands.length - 1
+        touch()
+    }
+
     function addBand() {
         const bands = effect.bands.slice()
         let f = bands.length ? bands[bands.length - 1].freq * 2 : 1000
@@ -77,7 +112,12 @@ ColumnLayout {
         touch()
     }
 
-    onEffectChanged: if (selectedBand >= bandCount) selectedBand = bandCount - 1
+    // Reads the bands directly: bandCount may not have updated yet here.
+    onEffectChanged: {
+        const n = effect && effect.bands ? effect.bands.length : 0
+        if (selectedBand >= n)
+            selectedBand = n - 1
+    }
 
     EqGraph {
         Layout.fillWidth: true
@@ -86,6 +126,13 @@ ColumnLayout {
         effect: editor.effect
         selectedBand: editor.selectedBand
         onBandClicked: (b) => editor.selectedBand = b
+        onBandDragged: (b, f, g, done) => editor.dragBand(b, f, g, done)
+        onBandQChanged: (b, q) => editor.setBand(b, "q", q)
+        onAddBandAt: (f, g) => editor.addBandAt(f, g)
+    }
+    Hint {
+        Layout.fillWidth: true
+        text: qsTr("Drag a point to change its frequency and gain. Scroll over it to change Q. Double-click to add a band.")
     }
 
     RowLayout {

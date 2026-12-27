@@ -237,7 +237,12 @@ pub enum Applied {
 pub fn update(running: Option<&Chain>, chain: &Chain, active: bool) -> Result<Applied, String> {
     if let (true, true, Some(old)) = (active, chain.enabled, running) {
         if let Some(values) = confgen::changed_controls(old, chain) {
-            if set_controls(chain, &values).is_ok() {
+            // Retry once: right after a restart the chain may not be ready yet.
+            let sent = set_controls(chain, &values).is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                set_controls(chain, &values).is_ok()
+            };
+            if sent {
                 write_conf(chain)?;
                 return Ok(Applied::Live);
             }

@@ -22,8 +22,10 @@ Pane {
 
     // Called after every change; restarts the chain shortly after when "Apply automatically" is on.
     function edited() {
-        if (Backend.autoApply && chain && chain.enabled)
-            applyTimer.restart()
+        // At most every 250 ms, so dragging or holding an arrow is heard
+        // while it happens. Value changes don't interrupt the audio.
+        if (Backend.autoApply && chain && chain.enabled && !applyTimer.running)
+            applyTimer.start()
     }
 
     function loadEffect() {
@@ -59,7 +61,7 @@ Pane {
 
     Timer {
         id: applyTimer
-        interval: 700
+        interval: 250
         onTriggered: Backend.apply(page.chainIndex)
     }
 
@@ -414,7 +416,7 @@ Pane {
                     if (checked && page.chain && page.chain.enabled && page.chain.dirty)
                         Backend.apply(page.chainIndex)
                 }
-                ToolTip.text: qsTr("Restart the chain shortly after every change. Audio through it drops out briefly while it restarts.")
+                ToolTip.text: qsTr("Apply shortly after every change. Changed values don't interrupt the audio. Adding, removing or moving effects, or changing a filter type, restarts the chain with a short gap.")
                 ToolTip.visible: hovered
                 ToolTip.delay: 600
             }

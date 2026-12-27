@@ -74,13 +74,32 @@ fn gain_node(db: f64) -> Node {
     n
 }
 
-fn build_eq(e: &Effect, prefix: &str, ch: usize) -> Stage {
+/// Band types that are flat at 0 dB gain, so they can be bypassed by setting
+/// the gain to 0 while the chain runs.
+fn gain_band(kind: &str) -> bool {
+    matches!(kind, "peaking" | "lowshelf" | "highshelf")
+}
+
+/// Whether a bypassed effect can stay in the graph with neutral values, so
+/// bypassing it doesn't restart the chain.
+fn neutral_bypass(e: &Effect) -> bool {
+    match e.kind.as_str() {
+        "gain" | "delay" => true,
+        "eq" => e.bands.iter().all(|b| !b.enabled || gain_band(&b.kind)),
+        _ => false,
+    }
+}
+
+fn build_eq(e: &Effect, prefix: &str, ch: usize, bypass: bool) -> Stage {
     // The preamp node is kept at 0 dB too, so the node layout (and so the
     // running chain) doesn't change when it is moved off 0 dB.
-    let mut nodes = vec![gain_node(e.preamp)];
-    for b in e.bands.iter().filter(|b| b.enabled) {
+    let mut nodes = vec![gain_node(if bypass { 0.0 } else { e.preamp })];
+    // Disabled peaking and shelf bands stay in at 0 dB, so switching them
+    // on and off doesn't restart the chain.
+    for b in e.bands.iter().filter(|b| b.enabled || gain_band(&b.kind)) {
+        let gain = if bypass || !b.enabled { 0.0 } else { b.gain };
         let mut n = Node::builtin(&format!("bq_{}", b.kind));
-        n.control = vec![("Freq".into(), b.freq), ("Q".into(), b.q), ("Gain".into(), b.gain)];
+        n.control = vec![("Freq".into(), b.freq), ("Q".into(), b.q), ("Gain".into(), gain)];
         nodes.push(n);
     }
     serial(prefix, ch, &nodes)
@@ -120,17 +139,17 @@ fn build_convolver(e: &Effect, prefix: &str, ch: usize) -> Stage {
     st
 }
 
-fn build_delay(e: &Effect, prefix: &str, ch: usize) -> Stage {
+fn build_delay(e: &Effect, prefix: &str, ch: usize, bypass: bool) -> Stage {
     let secs = e.delay_ms.max(0.0) / 1000.0;
     let mut n = Node::builtin("delay");
     // A buffer of at least 2 s, so delays up to that can change while running.
     n.config.push(("max-delay".into(), num((secs * 2.0).ceil().max(2.0))));
-    n.control.push(("Delay (s)".into(), secs));
+    n.control.push(("Delay (s)".into(), if bypass { 0.0 } else { secs }));
     serial(prefix, ch, &[n])
 }
 
-fn build_gain(e: &Effect, prefix: &str, ch: usize) -> Stage {
-    serial(prefix, ch, &[gain_node(e.gain_db)])
+fn build_gain(e: &Effect, prefix: &str, ch: usize, bypass: bool) -> Stage {
+    serial(prefix, ch, &[gain_node(if bypass { 0.0 } else { e.gain_db })])
 }
 
 /// Plugins with N audio ports are instanced once per group of N channels.
@@ -159,12 +178,13 @@ fn build_plugin(e: &Effect, prefix: &str, ch: usize) -> Stage {
     st
 }
 
-fn build_effect(e: &Effect, prefix: &str, ch: usize) -> Stage {
+/// Builds an effect; `bypass` builds it with neutral values (see `neutral_bypass`).
+fn build_effect(e: &Effect, prefix: &str, ch: usize, bypass: bool) -> Stage {
     match e.kind.as_str() {
-        "eq" => build_eq(e, prefix, ch),
+        "eq" => build_eq(e, prefix, ch, bypass),
         "convolver" => build_convolver(e, prefix, ch),
-        "delay" => build_delay(e, prefix, ch),
-        "gain" => build_gain(e, prefix, ch),
+        "delay" => build_delay(e, prefix, ch, bypass),
+        "gain" => build_gain(e, prefix, ch, bypass),
         "ladspa" | "lv2" => build_plugin(e, prefix, ch),
         _ => Stage::default(),
     }
@@ -173,8 +193,11 @@ fn build_effect(e: &Effect, prefix: &str, ch: usize) -> Stage {
 fn graph(chain: &Chain) -> Stage {
     let ch = chain.positions().len();
     let mut all: Option<Stage> = None;
-    for (i, e) in chain.effects.iter().enumerate().filter(|(_, e)| e.enabled) {
-        let st = build_effect(e, &format!("fx{i}"), ch);
+    for (i, e) in chain.effects.iter().enumerate() {
+        if !e.enabled && !neutral_bypass(e) {
+            continue;
+        }
+        let st = build_effect(e, &format!("fx{i}"), ch, !e.enabled);
         if st.nodes.is_empty() {
             continue;
         }
@@ -383,11 +406,15 @@ mod tests {
         c.effects.push(off);
 
         let g = graph(&c);
-        // preamp + 2 enabled bands per channel + one convolver per channel
-        assert_eq!(g.nodes.len(), 2 * 3 + 2);
+        // Per channel: preamp + 2 enabled bands + the disabled peaking band at
+        // 0 dB, one convolver, and the bypassed gain at 0 dB.
+        assert_eq!(g.nodes.len(), 2 * 4 + 2 + 2);
         assert_eq!(g.ins, vec!["fx0_c0_0:In", "fx0_c1_0:In"]);
-        assert_eq!(g.outs, vec!["fx1_c0:Out", "fx1_c1:Out"]);
-        assert!(g.links.contains(&("fx0_c1_2:Out".into(), "fx1_c1:In".into())));
+        assert_eq!(g.outs, vec!["fx2_c0_0:Out", "fx2_c1_0:Out"]);
+        assert!(g.links.contains(&("fx0_c1_3:Out".into(), "fx1_c1:In".into())));
+        assert!(g.links.contains(&("fx1_c1:Out".into(), "fx2_c1_0:In".into())));
+        let off_gain = g.nodes.iter().find(|n| n.name == "fx2_c0_0").unwrap();
+        assert_eq!(off_gain.control[2], ("Gain".into(), 0.0));
         let conv: Vec<_> = g.nodes.iter().filter(|n| n.label == "convolver").collect();
         assert_eq!(conv[1].config[1], ("channel".into(), "1".into()));
     }
@@ -447,9 +474,11 @@ mod tests {
         let mut b = a.clone();
         b.effects[0].bands[0].kind = "lowshelf".into();
         assert_eq!(changed_controls(&a, &b), None);
-        let mut b = a.clone();
+        let mut lp = a.clone();
+        lp.effects[0].bands[0].kind = "lowpass".into();
+        let mut b = lp.clone();
         b.effects[0].bands[0].enabled = false;
-        assert_eq!(changed_controls(&a, &b), None);
+        assert_eq!(changed_controls(&lp, &b), None);
         let mut b = a.clone();
         b.effects.push(Effect::new("gain"));
         assert_eq!(changed_controls(&a, &b), None);
@@ -462,5 +491,37 @@ mod tests {
     fn props_param_format() {
         let p = props_param(&[("fx0_c0_1:Freq".into(), 200.0), ("fx2_c0_0:Delay (s)".into(), 0.025)]);
         assert_eq!(p, r#"{ params = [ "fx0_c0_1:Freq" 200.0 "fx2_c0_0:Delay (s)" 0.025 ] }"#);
+    }
+
+    #[test]
+    fn bypass_without_restart() {
+        let mut a = chain();
+        a.effects.push(Effect::new("eq"));
+        a.effects[0].bands[0].gain = 6.0;
+        a.effects[0].preamp = -3.0;
+        a.effects.push(Effect::new("gain"));
+        a.effects[1].gain_db = 4.0;
+        // A bypassed band: gain 0, same nodes.
+        let mut b = a.clone();
+        b.effects[0].bands[0].enabled = false;
+        let ch = changed_controls(&a, &b).expect("band bypass is live");
+        assert!(ch.iter().all(|(k, v)| k.ends_with(":Gain") && *v == 0.0) && ch.len() == 2);
+        // A bypassed EQ and gain: everything at 0 dB, same nodes.
+        let mut b = a.clone();
+        b.effects[0].enabled = false;
+        b.effects[1].enabled = false;
+        let ch = changed_controls(&a, &b).expect("effect bypass is live");
+        assert!(ch.iter().all(|(_, v)| *v == 0.0) && ch.len() == 6);
+        // A lowpass band can't be made flat, so that EQ is removed (restart).
+        let mut c = a.clone();
+        c.effects[0].bands[0].kind = "lowpass".into();
+        let mut d = c.clone();
+        d.effects[0].enabled = false;
+        assert_eq!(changed_controls(&c, &d), None);
+        assert_eq!(graph(&d).nodes.len(), 2); // only the gain effect
+        // A disabled lowpass band is left out entirely.
+        let mut d = c.clone();
+        d.effects[0].bands[0].enabled = false;
+        assert_eq!(graph(&d).nodes.len(), 2 + 2);
     }
 }
