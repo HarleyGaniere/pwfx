@@ -34,6 +34,10 @@ Untick an effect to bypass it. Use the arrows to reorder.
 Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
 
 - The app's settings: `~/.config/pwfx/pwfx.json`
+- Saved impulse responses: `~/.config/pwfx/ir/`. Files chosen with
+  **Browse…** are copied there (unless you untick that), so a chain keeps
+  working if the original is moved or deleted. Files you put there yourself
+  show up in the **Saved** list.
 - Generated PipeWire config per chain: `~/.config/pwfx/chains/<id>.conf`
 - A systemd user unit template: `~/.config/systemd/user/pwfx@.service`
 

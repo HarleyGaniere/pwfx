@@ -11,6 +11,27 @@ ColumnLayout {
     property var effect: null
     signal modified()
 
+    // Files in pwfx's impulse response folder (~/.config/pwfx/ir).
+    property var library: []
+    property string copyError: ""
+    function refreshLibrary() { library = JSON.parse(Backend.irFiles()) }
+    Component.onCompleted: refreshLibrary()
+
+    // A file picked with Browse… is copied into the folder first (when
+    // copyBox is ticked), so the chain keeps working if the original moves.
+    function chooseFile(path) {
+        copyError = ""
+        if (copyBox.checked) {
+            const r = JSON.parse(Backend.copyIr(path))
+            if (r.ok)
+                path = r.path
+            else
+                copyError = r.error
+            refreshLibrary()
+        }
+        setFile(path)
+    }
+
     function touch() {
         effect = Object.assign({}, effect)
         modified()
@@ -29,6 +50,7 @@ ColumnLayout {
     readonly property string info: {
         if (!effect) return ""
         const f = effect.file
+        if (copyError.length) return "⚠ " + copyError
         if (!f.length) return qsTr("No file selected. The effect is skipped until you choose one.")
         if (f !== "/hilbert" && f !== "/dirac" && !Backend.fileExists(f)) return qsTr("⚠ The file does not exist.")
         if (effect.fileChannels === 1) return qsTr("Mono file")
@@ -57,6 +79,46 @@ ColumnLayout {
                 icon.name: "document-open"
                 onClicked: fileDialog.open()
             }
+        }
+
+        Label { text: qsTr("Saved:"); Layout.alignment: Qt.AlignRight }
+        RowLayout {
+            Layout.fillWidth: true
+            ComboBox {
+                id: libraryCombo
+                Layout.fillWidth: true
+                model: editor.library
+                textRole: "name"
+                enabled: editor.library.length > 0
+                currentIndex: {
+                    if (!editor.effect) return -1
+                    for (let i = 0; i < editor.library.length; ++i)
+                        if (editor.library[i].path === editor.effect.file) return i
+                    return -1
+                }
+                displayText: currentIndex >= 0 ? currentText
+                    : editor.library.length ? qsTr("Choose a saved file…") : qsTr("No saved files yet")
+                onActivated: (i) => { editor.copyError = ""; editor.setFile(editor.library[i].path) }
+                onPressedChanged: if (pressed) editor.refreshLibrary()
+            }
+            Button {
+                text: qsTr("Open Folder")
+                icon.name: "folder-open"
+                onClicked: Backend.openIrDir()
+                ToolTip.text: qsTr("Files you put in this folder appear in the Saved list.")
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+            }
+        }
+
+        Item { width: 1; height: 1 }
+        CheckBox {
+            id: copyBox
+            checked: true
+            text: qsTr("Copy files chosen with Browse… into the saved folder")
+            ToolTip.text: qsTr("The chain then keeps working if the original is moved or deleted.")
+            ToolTip.visible: hovered
+            ToolTip.delay: 600
         }
 
         Item { width: 1; height: 1; visible: infoLabel.visible }
@@ -132,6 +194,7 @@ ColumnLayout {
         id: fileDialog
         title: qsTr("Select impulse response")
         nameFilters: [qsTr("Audio files (*.wav *.flac *.aif *.aiff *.ogg *.caf *.w64 *.rf64 *.irs)"), qsTr("All files (*)")]
-        onAccepted: editor.setFile(Backend.urlToPath(selectedFile.toString()))
+        currentFolder: Backend.irDirUrl()
+        onAccepted: editor.chooseFile(Backend.urlToPath(selectedFile.toString()))
     }
 }

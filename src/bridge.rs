@@ -102,10 +102,19 @@ pub mod qobject {
         fn open_config_dir(self: &Backend);
         #[qinvokable]
         fn config_dir(self: &Backend) -> QString;
+
+        #[qinvokable]
+        fn ir_dir_url(self: &Backend) -> QString;
+        #[qinvokable]
+        fn ir_files(self: &Backend) -> QString;
+        #[qinvokable]
+        fn copy_ir(self: &Backend, path: &QString) -> QString;
+        #[qinvokable]
+        fn open_ir_dir(self: &Backend);
     }
 }
 
-use crate::model::{config_dir, make_slug, Chain, Effect, EqBand, Store};
+use crate::model::{config_dir, ir_dir, make_slug, Chain, Effect, EqBand, Store};
 use crate::pipewire::{self, Device, State};
 use crate::{confgen, eq, host, plugins};
 use core::pin::Pin;
@@ -703,6 +712,38 @@ impl qobject::Backend {
 
     fn config_dir(&self) -> QString {
         qs(config_dir().display().to_string())
+    }
+
+    /// The impulse response folder as a file:// URL (created if missing).
+    fn ir_dir_url(&self) -> QString {
+        let dir = ir_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        qs(format!("file://{}", dir.display()))
+    }
+
+    /// The impulse response folder's audio files: [{ name, path }].
+    fn ir_files(&self) -> QString {
+        let files: Vec<serde_json::Value> = crate::model::audio_files(&ir_dir())
+            .into_iter()
+            .map(|p| json!({ "name": p.file_name().map(|n| n.to_string_lossy().into_owned()), "path": p.display().to_string() }))
+            .collect();
+        qs(serde_json::Value::Array(files).to_string())
+    }
+
+    /// Copies a file into the impulse response folder: { ok, path } or { ok: false, error }.
+    fn copy_ir(&self, path: &QString) -> QString {
+        let src = host::to_sandbox(Path::new(&path.to_string()));
+        let v = match crate::model::copy_into(&ir_dir(), &src) {
+            Ok(p) => json!({ "ok": true, "path": host::to_host(&p).display().to_string() }),
+            Err(e) => json!({ "ok": false, "error": format!("Could not copy {}: {e}", path.to_string()) }),
+        };
+        qs(v.to_string())
+    }
+
+    fn open_ir_dir(&self) {
+        let dir = ir_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = host::command("xdg-open").arg(&dir).spawn();
     }
 }
 

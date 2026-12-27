@@ -243,6 +243,57 @@ pub fn config_dir() -> PathBuf {
     xdg_config_home().join("pwfx")
 }
 
+/// Where impulse response files are kept, so chains don't depend on files
+/// that may be moved or deleted (such as in Downloads).
+pub fn ir_dir() -> PathBuf {
+    config_dir().join("ir")
+}
+
+/// Copies `src` into `dir` and returns the copy's path. A file already in
+/// `dir` is returned as is. If a file of the same name is there with the same
+/// contents it is reused; with other contents the copy gets " (2)", " (3)", …
+pub fn copy_into(dir: &Path, src: &Path) -> std::io::Result<PathBuf> {
+    if let (Ok(d), Ok(s)) = (dir.canonicalize(), src.canonicalize()) {
+        if s.parent() == Some(d.as_path()) {
+            return Ok(s);
+        }
+    }
+    let data = std::fs::read(src)?;
+    let name = src.file_name().ok_or_else(|| std::io::Error::other("not a file"))?;
+    let (stem, ext) = {
+        let p = Path::new(name);
+        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        (stem, ext)
+    };
+    for n in 1.. {
+        let candidate = if n == 1 { dir.join(name) } else { dir.join(format!("{stem} ({n}){ext}")) };
+        match std::fs::read(&candidate) {
+            Ok(existing) if existing == data => return Ok(candidate),
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                write_atomic(&candidate, &data)?;
+                return Ok(candidate);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// Audio files in `dir`, sorted by name.
+pub fn audio_files(dir: &Path) -> Vec<PathBuf> {
+    const EXT: [&str; 9] = ["wav", "flac", "aif", "aiff", "ogg", "caf", "w64", "rf64", "irs"];
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    v.retain(|p| {
+        p.is_file() && p.extension().is_some_and(|e| EXT.contains(&e.to_string_lossy().to_lowercase().as_str()))
+    });
+    v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    v
+}
+
 impl Store {
     pub fn path() -> PathBuf {
         config_dir().join("pwfx.json")
@@ -305,6 +356,32 @@ pub fn make_slug(name: &str, taken: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ir_library() {
+        let base = std::env::temp_dir().join(format!("pwfx-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dl, lib) = (base.join("Downloads"), base.join("ir"));
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::write(dl.join("hp.wav"), b"one").unwrap();
+        let a = copy_into(&lib, &dl.join("hp.wav")).unwrap();
+        assert_eq!(a, lib.join("hp.wav"));
+        assert_eq!(std::fs::read(&a).unwrap(), b"one");
+        // The same file again: reused.
+        assert_eq!(copy_into(&lib, &dl.join("hp.wav")).unwrap(), a);
+        // A file already in the folder: returned as is.
+        assert_eq!(copy_into(&lib, &a).unwrap(), a.canonicalize().unwrap());
+        // A different file of the same name: numbered, the first is kept.
+        std::fs::write(dl.join("hp.wav"), b"two").unwrap();
+        let b = copy_into(&lib, &dl.join("hp.wav")).unwrap();
+        assert_eq!(b, lib.join("hp (2).wav"));
+        assert_eq!(std::fs::read(&a).unwrap(), b"one");
+        std::fs::write(lib.join("notes.txt"), b"x").unwrap();
+        std::fs::write(lib.join("A.FLAC"), b"x").unwrap();
+        let names: Vec<String> = audio_files(&lib).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["A.FLAC", "hp (2).wav", "hp.wav"]);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn slugs() {

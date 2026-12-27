@@ -200,6 +200,7 @@ fn build_effect(e: &Effect, prefix: &str, ch: usize, bypass: bool, form: Form) -
     }
 }
 
+#[cfg(test)]
 fn graph(chain: &Chain) -> Stage {
     graph_in(chain, Form::Full)
 }
