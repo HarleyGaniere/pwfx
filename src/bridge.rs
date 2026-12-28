@@ -111,12 +111,27 @@ pub mod qobject {
         fn copy_ir(self: &Backend, path: &QString) -> QString;
         #[qinvokable]
         fn open_ir_dir(self: &Backend);
+
+        #[qinvokable]
+        fn effect_presets(self: &Backend, chain: i32, effect: i32) -> QString;
+        #[qinvokable]
+        fn save_effect_preset(self: Pin<&mut Backend>, chain: i32, effect: i32, name: &QString) -> bool;
+        #[qinvokable]
+        fn load_effect_preset(self: Pin<&mut Backend>, chain: i32, effect: i32, file: &QString) -> bool;
+        #[qinvokable]
+        fn chain_presets(self: &Backend) -> QString;
+        #[qinvokable]
+        fn save_chain_preset(self: Pin<&mut Backend>, chain: i32, name: &QString) -> bool;
+        #[qinvokable]
+        fn load_chain_preset(self: Pin<&mut Backend>, chain: i32, file: &QString) -> bool;
+        #[qinvokable]
+        fn delete_preset(self: Pin<&mut Backend>, file: &QString) -> bool;
     }
 }
 
 use crate::model::{config_dir, ir_dir, make_slug, Chain, Effect, EqBand, Store};
 use crate::pipewire::{self, Device, State};
-use crate::{confgen, eq, host, plugins};
+use crate::{confgen, eq, host, plugins, presets};
 use core::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
@@ -759,6 +774,90 @@ impl qobject::Backend {
             Err(e) => json!({ "ok": false, "error": format!("Could not copy {}: {e}", path.to_string()) }),
         };
         qs(v.to_string())
+    }
+
+    fn effect_presets(&self, chain: i32, effect: i32) -> QString {
+        let e = self.rust().chain(chain).and_then(|c| idx(effect).and_then(|i| c.effects.get(i)));
+        let list = e.map(|e| presets::list_effect(&presets::base_dir(), e)).unwrap_or_default();
+        qs(serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
+    }
+
+    fn save_effect_preset(self: Pin<&mut Self>, chain: i32, effect: i32, name: &QString) -> bool {
+        let e = self.rust().chain(chain).and_then(|c| idx(effect).and_then(|i| c.effects.get(i))).cloned();
+        let Some(e) = e else { return false };
+        match presets::save_effect(&presets::base_dir(), &e, &name.to_string()) {
+            Ok(_) => {
+                self.status(qs(format!("Saved preset “{}”", name.to_string().trim())));
+                true
+            }
+            Err(err) => {
+                self.message("Save preset", &err, "");
+                false
+            }
+        }
+    }
+
+    fn load_effect_preset(mut self: Pin<&mut Self>, chain: i32, effect: i32, file: &QString) -> bool {
+        let e = self.rust().chain(chain).and_then(|c| idx(effect).and_then(|i| c.effects.get(i))).cloned();
+        let Some(current) = e else { return false };
+        match presets::load_effect(&presets::base_dir(), &file.to_string(), &current) {
+            Ok(new) => {
+                if let Some(e) = self.as_mut().rust_mut().get_mut().effect_mut(chain, effect) {
+                    *e = new;
+                }
+                self.changed();
+                true
+            }
+            Err(err) => {
+                self.message("Load preset", &err, "");
+                false
+            }
+        }
+    }
+
+    fn chain_presets(&self) -> QString {
+        qs(serde_json::to_string(&presets::list_chain(&presets::base_dir())).unwrap_or_else(|_| "[]".into()))
+    }
+
+    fn save_chain_preset(self: Pin<&mut Self>, chain: i32, name: &QString) -> bool {
+        let Some(effects) = self.rust().chain(chain).map(|c| c.effects.clone()) else { return false };
+        match presets::save_chain(&presets::base_dir(), &effects, &name.to_string()) {
+            Ok(_) => {
+                self.status(qs(format!("Saved preset “{}”", name.to_string().trim())));
+                true
+            }
+            Err(err) => {
+                self.message("Save preset", &err, "");
+                false
+            }
+        }
+    }
+
+    /// Replaces the effects of a chain; its name, device and on/off state stay.
+    fn load_chain_preset(mut self: Pin<&mut Self>, chain: i32, file: &QString) -> bool {
+        match presets::load_chain(&presets::base_dir(), &file.to_string()) {
+            Ok(effects) => {
+                if let Some(c) = self.as_mut().rust_mut().get_mut().chain_mut(chain) {
+                    c.effects = effects;
+                }
+                self.changed();
+                true
+            }
+            Err(err) => {
+                self.message("Load preset", &err, "");
+                false
+            }
+        }
+    }
+
+    fn delete_preset(self: Pin<&mut Self>, file: &QString) -> bool {
+        match presets::delete(&presets::base_dir(), &file.to_string()) {
+            Ok(()) => true,
+            Err(err) => {
+                self.message("Delete preset", &err, "");
+                false
+            }
+        }
     }
 
     fn open_ir_dir(&self) {

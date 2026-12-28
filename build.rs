@@ -13,6 +13,7 @@ fn main() {
         "qml/PluginEditor.qml",
         "qml/PluginBrowser.qml",
         "qml/TextDialog.qml",
+        "qml/PresetDialog.qml",
         "qml/Hint.qml",
     ]))
     .qt_module("Quick")

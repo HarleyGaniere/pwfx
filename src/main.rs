@@ -5,6 +5,7 @@ mod host;
 mod model;
 mod pipewire;
 mod plugins;
+mod presets;
 
 use cxx_qt_lib::{QQmlApplicationEngine, QQuickStyle, QString, QUrl};
 use cxx_qt_lib_extras::QApplication;

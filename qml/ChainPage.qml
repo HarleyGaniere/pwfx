@@ -339,6 +339,15 @@ Pane {
                                             Backend.setEffectTitle(page.chainIndex, page.selectedEffect, text)
                                     }
                                 }
+                                Button {
+                                    text: qsTr("Presets…")
+                                    icon.name: "bookmarks"
+                                    enabled: page.currentEffect !== null
+                                    onClicked: effectPresetDialog.open()
+                                    ToolTip.text: qsTr("Save this effect's settings, or load saved ones")
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 600
+                                }
                             }
 
                             // Scrolls when the window is too short for the editor,
@@ -440,6 +449,12 @@ Pane {
                 Menu {
                     id: moreMenu
                     MenuItem {
+                        text: qsTr("Chain Presets…")
+                        icon.name: "bookmarks"
+                        onTriggered: chainPresetDialog.open()
+                    }
+                    MenuSeparator {}
+                    MenuItem {
                         text: qsTr("Show Generated Configuration…")
                         icon.name: "text-x-generic"
                         onTriggered: configDialog.open()
@@ -501,6 +516,45 @@ Pane {
             text: qsTr("Copy")
             icon.name: "edit-copy"
             onClicked: configDialog.copyAll()
+        }
+    }
+
+    PresetDialog {
+        id: effectPresetDialog
+        parent: Overlay.overlay
+        title: page.currentEffect ? qsTr("Presets — %1").arg(page.currentEffect.typeName) : ""
+        info: page.currentKind === "ladspa" || page.currentKind === "lv2"
+            ? qsTr("Presets for this plugin. Loading one replaces this effect's settings; its on/off state and custom name stay.")
+            : qsTr("Loading a preset replaces this effect's settings; its on/off state and custom name stay.")
+        onRefresh: presets = JSON.parse(Backend.effectPresets(page.chainIndex, page.selectedEffect))
+        onSave: (name) => Backend.saveEffectPreset(page.chainIndex, page.selectedEffect, name)
+        onRemove: (file) => Backend.deletePreset(file)
+        onLoad: (file) => {
+            if (Backend.loadEffectPreset(page.chainIndex, page.selectedEffect, file)) {
+                page.loadEffect()
+                page.edited()
+                close()
+            }
+        }
+    }
+
+    PresetDialog {
+        id: chainPresetDialog
+        parent: Overlay.overlay
+        title: qsTr("Chain Presets")
+        info: qsTr("A chain preset holds the list of effects and their settings. Loading one replaces all effects in “%1”; its name, device and Active setting stay.")
+            .arg(page.chain ? page.chain.name : "")
+        loadText: qsTr("Load into This Chain")
+        onRefresh: presets = JSON.parse(Backend.chainPresets())
+        onSave: (name) => Backend.saveChainPreset(page.chainIndex, name)
+        onRemove: (file) => Backend.deletePreset(file)
+        onLoad: (file) => {
+            if (Backend.loadChainPreset(page.chainIndex, file)) {
+                page.selectedEffect = -1
+                page.selectedEffect = page.effects.length > 0 ? 0 : -1
+                page.edited()
+                close()
+            }
         }
     }
 

@@ -41,6 +41,10 @@ Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
   **Browse…** are copied there (unless you untick that), so a chain keeps
   working if the original is moved or deleted. Files you put there yourself
   show up in the **Saved** list.
+- Presets: `~/.config/pwfx/presets/`. **Presets…** next to an effect's name
+  saves or loads that effect's settings; presets for a plugin only show for
+  that plugin. **More → Chain Presets…** saves or loads a chain's whole list
+  of effects, keeping the chain's name, device and Active setting.
 - Generated PipeWire config per chain: `~/.config/pwfx/chains/<id>.conf`
 - A systemd user unit template: `~/.config/systemd/user/pwfx@.service`
 
@@ -237,7 +241,8 @@ cargo test
 | `src/model.rs` | Chains and effects, stored as JSON |
 | `src/confgen.rs` | Builds the filter-chain graph and PipeWire config |
 | `src/pipewire.rs` | Device list (`pw-dump`), default device, systemd service control |
-| `src/plugins.rs` | LADSPA scanning (loads plugin libraries directly), LV2 via lilv tools, audio file channel detection |
+| `src/plugins.rs` | LADSPA scanning (loads plugin libraries directly, or reads them with the host's `analyseplugin` in Flatpak when they don't load there), LV2 via lilv tools, audio file channel detection |
+| `src/presets.rs` | Effect and chain presets |
 | `src/eq.rs` | EQ frequency response and EqualizerAPO / AutoEq import/export |
 | `src/host.rs` | Running host programs and mapping host paths, also from inside Flatpak |
 | `src/bridge.rs` | The `Backend` object the QML interface talks to |
