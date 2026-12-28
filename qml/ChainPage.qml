@@ -417,10 +417,30 @@ Pane {
                     if (!c.enabled) return qsTr("Off. Tick “Active” to start this chain.")
                     if (c.state === "failed") return qsTr("The chain failed to start. See More → Show Service Log.")
                     if (c.dirty) return qsTr("Changes not applied yet.")
+                    if (c.bypass && c.effects.length && c.state === "active")
+                        return qsTr("Bypassed: playing without effects. Press Ctrl+B to compare.")
                     if (c.state === "active") return qsTr("Running as “%1”.").arg(c.nodeName)
                     if (c.state === "activating") return qsTr("Starting…")
                     return qsTr("Not running.")
                 }
+            }
+            Button {
+                id: bypassButton
+                text: qsTr("Bypass All")
+                icon.name: "media-skip-forward"
+                checkable: true
+                checked: page.chain ? page.chain.bypass : false
+                highlighted: checked
+                enabled: page.chain !== null && page.effects.length > 0
+                onToggled: Backend.setBypass(page.chainIndex, checked)
+                ToolTip.text: qsTr("Hear this chain without its effects, to compare (Ctrl+B). Switches instantly without interrupting the audio; the effects keep running meanwhile.")
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+            }
+            Shortcut {
+                sequence: "Ctrl+B"
+                enabled: bypassButton.enabled
+                onActivated: Backend.setBypass(page.chainIndex, !page.chain.bypass)
             }
             CheckBox {
                 text: qsTr("Active")

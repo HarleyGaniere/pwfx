@@ -66,6 +66,8 @@ pub mod qobject {
         #[qinvokable]
         fn set_active(self: Pin<&mut Backend>, chain: i32, active: bool);
         #[qinvokable]
+        fn set_bypass(self: Pin<&mut Backend>, chain: i32, bypass: bool);
+        #[qinvokable]
         fn make_default(self: Pin<&mut Backend>, chain: i32);
         #[qinvokable]
         fn config_text(self: &Backend, chain: i32) -> QString;
@@ -198,6 +200,7 @@ struct ChainView<'a> {
     target: &'a str,
     channels: &'a str,
     enabled: bool,
+    bypass: bool,
     node_name: String,
     state: &'static str,
     dirty: bool,
@@ -274,6 +277,7 @@ impl BackendRust {
                     target: &c.target,
                     channels: &c.channels,
                     enabled: c.enabled,
+                    bypass: c.bypass,
                     node_name: c.node_name(),
                     state: self.states.get(&c.id).copied().unwrap_or(State::Unknown).as_str(),
                     dirty: pipewire::is_dirty(c),
@@ -443,6 +447,7 @@ impl qobject::Backend {
             c.name = format!("{} (copy)", c.name);
             c.id = make_slug(&c.name, &taken);
             c.enabled = false;
+            c.bypass = false;
             r.store.chains.push(c);
             r.store.chains.len() as i32 - 1
         };
@@ -587,6 +592,24 @@ impl qobject::Backend {
         }
         self.as_mut().changed();
         self.apply(chain);
+    }
+
+    /// Bypasses all effects of a chain for comparing, or ends that. Applied
+    /// right away when the chain runs: it only changes values, so the audio
+    /// doesn't stop.
+    fn set_bypass(mut self: Pin<&mut Self>, chain: i32, bypass: bool) {
+        let enabled = {
+            let Some(c) = self.as_mut().rust_mut().get_mut().chain_mut(chain) else { return };
+            if c.bypass == bypass {
+                return;
+            }
+            c.bypass = bypass;
+            c.enabled
+        };
+        self.as_mut().changed();
+        if enabled {
+            self.apply(chain);
+        }
     }
 
     fn make_default(mut self: Pin<&mut Self>, chain: i32) {

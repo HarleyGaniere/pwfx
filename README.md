@@ -41,6 +41,10 @@ Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
   **Browse…** are copied there (unless you untick that), so a chain keeps
   working if the original is moved or deleted. Files you put there yourself
   show up in the **Saved** list.
+- **Bypass All** (Ctrl+B) plays a chain's input without its effects, to
+  compare. Each channel has a split before the effects and a mixer after
+  them, so switching only changes two mixer gains in the running chain: no
+  restart and no gap. The effects keep running while bypassed.
 - Presets: `~/.config/pwfx/presets/`. **Presets…** next to an effect's name
   saves or loads that effect's settings; presets for a plugin only show for
   that plugin. **More → Chain Presets…** saves or loads a chain's whole list

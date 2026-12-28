@@ -185,6 +185,9 @@ pub struct Chain {
     pub channels: String,
     pub enabled: bool,
     pub effects: Vec<Effect>,
+    /// For comparing: the effects keep running, but the chain plays its
+    /// input unchanged. Switches without restarting the chain.
+    pub bypass: bool,
 }
 
 impl Default for Chain {
@@ -197,6 +200,7 @@ impl Default for Chain {
             channels: "stereo".into(),
             enabled: false,
             effects: Vec::new(),
+            bypass: false,
         }
     }
 }

@@ -229,7 +229,38 @@ fn graph_in(chain: &Chain, form: Form) -> Stage {
             }
         });
     }
-    all.unwrap_or_else(|| serial("passthrough", ch, &[Node::builtin("copy")]))
+    match all {
+        Some(fx) => with_bypass(fx, ch, chain.bypass),
+        None => serial("passthrough", ch, &[Node::builtin("copy")]),
+    }
+}
+
+/// Puts a split before and a mixer after the effects of each channel. The
+/// mixer plays the effects (Gain 1) or the unchanged input (Gain 2), so
+/// bypassing everything for a comparison is a value change in the running
+/// chain, not a restart.
+fn with_bypass(fx: Stage, ch: usize, bypass: bool) -> Stage {
+    let mut st = Stage::default();
+    for c in 0..ch {
+        let mut split = Node::builtin("copy");
+        split.name = format!("bypass_c{c}_in");
+        let mut mix = Node::builtin("mixer");
+        mix.name = format!("bypass_c{c}_out");
+        mix.control = vec![
+            ("Gain 1".into(), if bypass { 0.0 } else { 1.0 }),
+            ("Gain 2".into(), if bypass { 1.0 } else { 0.0 }),
+        ];
+        st.ins.push(port(&split.name, "In"));
+        st.links.push((port(&split.name, "Out"), fx.ins[c].clone()));
+        st.links.push((fx.outs[c].clone(), port(&mix.name, "In 1")));
+        st.links.push((port(&split.name, "Out"), port(&mix.name, "In 2")));
+        st.outs.push(port(&mix.name, "Out"));
+        st.nodes.push(split);
+        st.nodes.push(mix);
+    }
+    st.nodes.extend(fx.nodes);
+    st.links.extend(fx.links);
+    st
 }
 
 fn module_args(chain: &Chain, i1: &str, values: bool, form: Form) -> String {
@@ -432,10 +463,12 @@ mod tests {
 
         let g = graph(&c);
         // Per channel: preamp + 2 enabled bands + the disabled peaking band at
-        // 0 dB, one convolver, and the bypassed gain at 0 dB.
-        assert_eq!(g.nodes.len(), 2 * 4 + 2 + 2);
-        assert_eq!(g.ins, vec!["fx0_c0_0:In", "fx0_c1_0:In"]);
-        assert_eq!(g.outs, vec!["fx2_c0_0:Out", "fx2_c1_0:Out"]);
+        // 0 dB, one convolver, the bypassed gain at 0 dB, and the bypass split and mixer.
+        assert_eq!(g.nodes.len(), 2 * 4 + 2 + 2 + 2 * 2);
+        assert_eq!(g.ins, vec!["bypass_c0_in:In", "bypass_c1_in:In"]);
+        assert_eq!(g.outs, vec!["bypass_c0_out:Out", "bypass_c1_out:Out"]);
+        assert!(g.links.contains(&("bypass_c1_in:Out".into(), "fx0_c1_0:In".into())));
+        assert!(g.links.contains(&("fx2_c1_0:Out".into(), "bypass_c1_out:In 1".into())));
         assert!(g.links.contains(&("fx0_c1_3:Out".into(), "fx1_c1:In".into())));
         assert!(g.links.contains(&("fx1_c1:Out".into(), "fx2_c1_0:In".into())));
         let off_gain = g.nodes.iter().find(|n| n.name == "fx2_c0_0").unwrap();
@@ -455,8 +488,9 @@ mod tests {
         p.audio_out = vec!["L out".into(), "R out".into()];
         c.effects.push(p);
         let g = graph(&c);
-        assert_eq!(g.nodes.len(), 3);
-        assert_eq!(g.ins[5], "fx0_i2:R in");
+        assert_eq!(g.nodes.len(), 3 + 6 * 2);
+        assert!(g.links.contains(&("bypass_c5_in:Out".into(), "fx0_i2:R in".into())));
+        assert!(g.links.contains(&("fx0_i2:R out".into(), "bypass_c5_out:In 1".into())));
     }
 
     #[test]
@@ -543,11 +577,44 @@ mod tests {
         let mut d = c.clone();
         d.effects[0].enabled = false;
         assert_eq!(changed_controls(&c, &d, Form::Full), None);
-        assert_eq!(graph(&d).nodes.len(), 2); // only the gain effect
+        assert_eq!(graph(&d).nodes.len(), 2 + 4); // only the gain effect, and the bypass mixer
         // A disabled lowpass band is left out entirely.
         let mut d = c.clone();
         d.effects[0].bands[0].enabled = false;
-        assert_eq!(graph(&d).nodes.len(), 2 + 2);
+        assert_eq!(graph(&d).nodes.len(), 2 + 2 + 4);
+    }
+
+    #[test]
+    fn bypass_all_switches_live() {
+        let mut a = chain();
+        let mut lim = Effect::new("ladspa");
+        lim.plugin = "/usr/lib/ladspa/lsp-plugins-ladspa.so".into();
+        lim.label = "limiter".into();
+        lim.audio_in = vec!["Input L".into(), "Input R".into()];
+        lim.audio_out = vec!["Output L".into(), "Output R".into()];
+        a.effects.push(Effect::new("eq"));
+        a.effects.push(lim);
+        let mix = |c: &Chain| {
+            let g = graph(c);
+            let n = g.nodes.iter().find(|n| n.name == "bypass_c0_out").unwrap().clone();
+            (n.label, n.control)
+        };
+        assert_eq!(mix(&a), ("mixer".into(), vec![("Gain 1".into(), 1.0), ("Gain 2".into(), 0.0)]));
+        // The input reaches both the effects and the mixer's dry input.
+        let g = graph(&a);
+        assert!(g.links.contains(&("bypass_c0_in:Out".into(), "bypass_c0_out:In 2".into())));
+        let mut b = a.clone();
+        b.bypass = true;
+        assert_eq!(mix(&b).1, vec![("Gain 1".into(), 0.0), ("Gain 2".into(), 1.0)]);
+        // Only the mixer gains change, even with a plugin and a convolver-free chain.
+        let ch = changed_controls(&a, &b, Form::Full).expect("bypass all is live");
+        assert_eq!(ch.len(), 4);
+        assert!(ch.iter().all(|(k, _)| k.starts_with("bypass_c")));
+        assert!(changed_controls(&a, &b, Form::Compact).is_some());
+        // An empty chain stays a plain passthrough.
+        let mut e = chain();
+        e.bypass = true;
+        assert!(graph(&e).nodes.iter().all(|n| n.label == "copy"));
     }
 
     #[test]
@@ -566,8 +633,8 @@ mod tests {
         let full = graph_in(&a, Form::Full);
         let compact = graph_in(&a, Form::Compact);
         // Full per channel: preamp, 2 bands, off gain, 0 dB gain. Compact drops the off band and gain.
-        assert_eq!(full.nodes.len(), 2 * 5);
-        assert_eq!(compact.nodes.len(), 2 * 3);
+        assert_eq!(full.nodes.len(), 2 * 5 + 4);
+        assert_eq!(compact.nodes.len(), 2 * 3 + 4);
         assert!(compact.links.contains(&("fx0_c0_1:Out".into(), "fx2_c0_0:In".into())));
         // Values still change live inside the compact form.
         let mut b = a.clone();

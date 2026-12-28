@@ -155,6 +155,8 @@ ApplicationWindow {
                                       : c.enabled ? qsTr("Stopped") : qsTr("Off")
                                 if (c.enabled && c.dirty)
                                     s += qsTr(" · changes not applied")
+                                if (c.bypass && c.effects.length)
+                                    s += qsTr(" · bypassed")
                                 return c.name + "\n" + s
                             }
                             ToolTip.text: modelData.nodeName
