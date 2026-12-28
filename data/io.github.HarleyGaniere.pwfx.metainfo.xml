@@ -2,6 +2,7 @@
 <component type="desktop-application">
   <id>io.github.HarleyGaniere.pwfx</id>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <name>pwfx</name>
   <summary>Equalizers, impulse responses and plugins for PipeWire devices</summary>
   <developer id="io.github.harleyganiere">
@@ -20,18 +21,33 @@
       <li>Parametric equalizer with a live response graph, and AutoEq / EqualizerAPO import and export</li>
       <li>Impulse response convolution from WAV or FLAC files</li>
       <li>Delay, gain, and LADSPA or LV2 plugins</li>
+      <li>Presets for single effects and whole chains</li>
+      <li>Bypass All, to compare a chain with and without its effects without a gap</li>
       <li>Chains start with your session and can be made the default device</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.HarleyGaniere.pwfx.desktop</launchable>
   <url type="homepage">https://github.com/HarleyGaniere/pwfx</url>
   <url type="bugtracker">https://github.com/HarleyGaniere/pwfx/issues</url>
+  <url type="vcs-browser">https://github.com/HarleyGaniere/pwfx</url>
   <categories>
     <category>AudioVideo</category>
     <category>Audio</category>
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-28">
+      <description>
+        <ul>
+          <li>Bypass All (Ctrl+B) compares a chain with and without its effects, switching without a gap</li>
+          <li>Presets for single effects and whole chains</li>
+          <li>An impulse response folder in ~/.config/pwfx/ir, with a list of saved files</li>
+          <li>LADSPA plugins installed on the host are found from the Flatpak too</li>
+          <li>The equalizer editor scrolls in short windows instead of overlapping</li>
+          <li>Licensed under the GPL, version 3 or later</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-21"/>
   </releases>
 </component>

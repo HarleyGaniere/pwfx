@@ -3,12 +3,15 @@ name: Flatpak
 on:
   push:
     branches: [main, flatpak]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 jobs:
   flatpak:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11
       options: --privileged
@@ -44,3 +47,12 @@ jobs:
               runner=$(command -v qmltestrunner || ls /usr/lib/*/qt6/bin/qmltestrunner /usr/lib/qt6/bin/qmltestrunner 2>/dev/null | head -n1)
               echo "Using $runner"
               exec "$runner" -input tests/qml'
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: pwfx.flatpak
+          body: |
+            Install the Flatpak bundle with `flatpak install --user pwfx.flatpak`.
+            It needs the KDE runtime from Flathub, which Flatpak offers to install.
+            See the README for setup and the changes in this version.

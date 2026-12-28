@@ -93,7 +93,15 @@ atomic systems, and works on any distribution. You need Flathub:
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 ```
 
-Install the builder:
+The quickest way is a release: download `pwfx.flatpak` from the
+[latest release](https://github.com/HarleyGaniere/pwfx/releases/latest), then
+install it from the folder you saved it to:
+
+```bash
+flatpak install --user pwfx.flatpak
+```
+
+To build it yourself instead, install the builder:
 
 ```bash
 flatpak install --user flathub org.flatpak.Builder
@@ -262,3 +270,10 @@ cargo test
   PipeWire versions.
 - A plugin with N audio inputs/outputs is instanced once per group of N
   channels. For example, a stereo compressor on a 5.1 chain gets 3 instances.
+
+## License
+
+pwfx is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See [LICENSE](LICENSE).
