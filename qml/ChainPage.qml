@@ -180,11 +180,18 @@ Pane {
             Layout.fillHeight: true
 
             SplitView {
+                id: effectsSplit
                 anchors.fill: parent
+                // Side by side when there is room, otherwise the list goes
+                // above the editor, so neither is squeezed (e.g. half a screen).
+                orientation: width < 760 ? Qt.Vertical : Qt.Horizontal
 
                 ColumnLayout {
+                    clip: true
                     SplitView.preferredWidth: 250
                     SplitView.minimumWidth: 180
+                    SplitView.preferredHeight: 190
+                    SplitView.minimumHeight: 120
 
                     Frame {
                         Layout.fillWidth: true
@@ -308,6 +315,8 @@ Pane {
 
                 StackLayout {
                     SplitView.fillWidth: true
+                    SplitView.fillHeight: true
+                    clip: true
                     currentIndex: page.currentEffect ? 1 : 0
 
                     Hint {
@@ -318,7 +327,8 @@ Pane {
 
                     Pane {
                         padding: 0
-                        leftPadding: 8
+                        leftPadding: effectsSplit.orientation === Qt.Horizontal ? 8 : 0
+                        topPadding: effectsSplit.orientation === Qt.Horizontal ? 0 : 8
                         background: null
 
                         ColumnLayout {
@@ -392,7 +402,18 @@ Pane {
             }
         }
 
-        RowLayout {
+        // The status and the buttons share a row when there is room; otherwise
+        // the status goes above the buttons.
+        GridLayout {
+            id: bottomBar
+            Layout.fillWidth: true
+            readonly property bool twoRows: page.width < 1000
+            readonly property bool tight: page.width < 700
+            columns: twoRows ? 1 : 2
+            columnSpacing: 8
+            rowSpacing: 4
+
+          RowLayout {
             Layout.fillWidth: true
             spacing: 8
 
@@ -424,6 +445,13 @@ Pane {
                     return qsTr("Not running.")
                 }
             }
+          }
+
+          RowLayout {
+            Layout.fillWidth: bottomBar.twoRows
+            spacing: 8
+
+            Item { Layout.fillWidth: true; visible: bottomBar.twoRows }
             Button {
                 id: bypassButton
                 text: qsTr("Bypass All")
@@ -451,7 +479,7 @@ Pane {
                 ToolTip.delay: 600
             }
             CheckBox {
-                text: qsTr("Apply automatically")
+                text: bottomBar.tight ? qsTr("Auto-apply") : qsTr("Apply automatically")
                 checked: Backend.autoApply
                 onToggled: {
                     Backend.autoApply = checked
@@ -472,6 +500,14 @@ Pane {
                         text: qsTr("Chain Presets…")
                         icon.name: "bookmarks"
                         onTriggered: chainPresetDialog.open()
+                    }
+                    MenuItem {
+                        text: qsTr("Make Default")
+                        icon.name: "favorite"
+                        visible: bottomBar.tight
+                        height: visible ? implicitHeight : 0
+                        enabled: makeDefaultButton.enabled
+                        onTriggered: Backend.makeDefault(page.chainIndex)
                     }
                     MenuSeparator {}
                     MenuItem {
@@ -496,8 +532,10 @@ Pane {
                 }
             }
             Button {
+                id: makeDefaultButton
                 text: qsTr("Make Default")
                 icon.name: "favorite"
+                visible: !bottomBar.tight
                 enabled: page.chain !== null && page.chain.enabled && page.chain.state === "active"
                 onClicked: Backend.makeDefault(page.chainIndex)
                 ToolTip.text: page.isOutput ? qsTr("Use this chain as the default output device") : qsTr("Use this chain as the default input device")
@@ -515,6 +553,7 @@ Pane {
                     Backend.apply(page.chainIndex)
                 }
             }
+          }
         }
     }
 

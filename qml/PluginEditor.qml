@@ -145,22 +145,46 @@ ColumnLayout {
                         readonly property var ctl: editor.effect.controls[index]
 
                         Layout.fillWidth: true
-                        implicitHeight: rowLayout.implicitHeight + 4
+                        implicitHeight: rowColumn.implicitHeight + 4
                         color: index % 2 ? palette.alternateBase : "transparent"
+                        // Narrow rows put the name on its own line, so it stays readable.
+                        readonly property bool narrow: width < 620
 
-                        RowLayout {
-                            id: rowLayout
+                        component NameField: TextField {
+                            text: row.ctl.name
+                            background: null
+                            // Show the start of a long name, not its end.
+                            onTextChanged: if (!activeFocus) cursorPosition = 0
+                            Component.onCompleted: cursorPosition = 0
+                            onActiveFocusChanged: if (!activeFocus) cursorPosition = 0
+                            onEditingFinished: if (text.trim() !== row.ctl.name) editor.setControl(row.index, "name", text.trim())
+                            ToolTip.text: row.ctl.name
+                            ToolTip.visible: hovered && contentWidth > width
+                            ToolTip.delay: 600
+                        }
+
+                        ColumnLayout {
+                            id: rowColumn
                             anchors.fill: parent
                             anchors.margins: 2
                             anchors.leftMargin: 6
+                            spacing: 0
+
+                        NameField {
+                            visible: row.narrow
+                            Layout.fillWidth: true
+                            font.bold: true
+                        }
+
+                        RowLayout {
+                            id: rowLayout
+                            Layout.fillWidth: true
                             spacing: 6
 
-                            TextField {
+                            NameField {
+                                visible: !row.narrow
                                 Layout.preferredWidth: 200
                                 Layout.fillWidth: true
-                                text: row.ctl.name
-                                background: null
-                                onEditingFinished: if (text.trim() !== row.ctl.name) editor.setControl(row.index, "name", text.trim())
                             }
                             CheckBox {
                                 visible: row.ctl.toggled
@@ -210,6 +234,7 @@ ColumnLayout {
                                 ToolTip.visible: hovered
                                 ToolTip.delay: 600
                             }
+                        }
                         }
                     }
                 }
