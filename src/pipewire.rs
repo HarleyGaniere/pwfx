@@ -311,6 +311,58 @@ fn quiet_in(dump: &[Value], chain: &Chain) -> Option<bool> {
     Some(!movable)
 }
 
+/// Where a level meter records from: a node, and whether to record the
+/// monitor of a sink rather than the node itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tap {
+    pub node: String,
+    pub label: String,
+    pub monitor: bool,
+}
+
+/// Where to meter a running chain: what goes in, and what reaches the device.
+/// For an output chain: its own sink, and the sink its output plays to. For
+/// an input chain: the source it records from, and its own source.
+pub fn meter_taps(chain: &Chain) -> Result<(Tap, Option<Tap>), String> {
+    Ok(taps_in(&pw_dump()?, chain))
+}
+
+fn taps_in(dump: &[Value], chain: &Chain) -> (Tap, Option<Tap>) {
+    let name = chain.node_name();
+    let node_id = |n: &str| {
+        dump.iter().find(|o| node_props(o).is_some_and(|p| prop(p, "node.name") == n)).and_then(|o| o.get("id")?.as_i64())
+    };
+    let node_by_id = |id: i64| dump.iter().find(|o| o.get("id").and_then(Value::as_i64) == Some(id)).and_then(node_props);
+    let label = |p: &serde_json::Map<String, Value>| device_label(prop(p, "node.name"), prop(p, "node.description"), prop(p, "node.nick"));
+    // The node linked to the chain's stream, on the far side of the link.
+    let linked = |stream: &str, near: &str, far: &str| -> Option<Tap> {
+        let id = node_id(stream)?;
+        dump.iter().find_map(|o| {
+            let info = o.get("info")?;
+            if o.get("type").and_then(Value::as_str) != Some("PipeWire:Interface:Link") || info.get(near)?.as_i64()? != id {
+                return None;
+            }
+            let p = node_by_id(info.get(far)?.as_i64()?)?;
+            Some(Tap {
+                node: prop(p, "node.name").to_string(),
+                label: label(p),
+                monitor: prop(p, "media.class") == "Audio/Sink",
+            })
+        })
+    };
+    let own = Tap { node: name.clone(), label: chain.name.clone(), monitor: chain.is_output() };
+    if chain.is_output() {
+        (own, linked(&format!("{name}.output"), "output-node-id", "input-node-id"))
+    } else {
+        match linked(&format!("{name}.input"), "input-node-id", "output-node-id") {
+            Some(src) => (src, Some(own)),
+            // Nothing to record from: meter the chain's own source twice is
+            // pointless, so the input side stays empty.
+            None => (Tap { node: String::new(), label: String::new(), monitor: false }, Some(own)),
+        }
+    }
+}
+
 /// Changes control values of the running chain with `pw-cli set-param`.
 fn set_controls(chain: &Chain, values: &[(String, f64)]) -> Result<(), String> {
     if values.is_empty() {
@@ -406,6 +458,24 @@ pub fn journal(id: &str, lines: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn meter_taps_follow_links() {
+        let dump: Vec<Value> = serde_json::from_str(r#"[
+          {"id": 40, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "pwfx.hp", "media.class": "Audio/Sink"}}},
+          {"id": 41, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "pwfx.hp.output", "media.class": "Stream/Output/Audio"}}},
+          {"id": 50, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "scarlett_headphones", "node.description": "Headphone 1 Out", "media.class": "Audio/Sink"}}},
+          {"id": 60, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 41, "input-node-id": 50}}
+        ]"#).unwrap();
+        let c = Chain { id: "hp".into(), name: "Headphones".into(), ..Default::default() };
+        let (i, o) = taps_in(&dump, &c);
+        assert_eq!(i, Tap { node: "pwfx.hp".into(), label: "Headphones".into(), monitor: true });
+        let o = o.unwrap();
+        assert_eq!((o.node.as_str(), o.monitor), ("scarlett_headphones", true));
+        assert!(o.label.starts_with("Headphone 1 Out"));
+        // Not linked yet: no output tap.
+        assert_eq!(taps_in(&dump[..3], &c).1, None);
+    }
+
     use super::*;
 
     #[test]

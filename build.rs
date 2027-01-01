@@ -15,6 +15,7 @@ fn main() {
         "qml/TextDialog.qml",
         "qml/PresetDialog.qml",
         "qml/Hint.qml",
+        "qml/LevelMeter.qml",
     ]))
     .qt_module("Quick")
     .qt_module("QuickControls2")

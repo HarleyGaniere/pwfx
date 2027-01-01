@@ -26,6 +26,18 @@ pub fn command(program: &str) -> Command {
     }
 }
 
+/// Like `command`, for a long-running program: in the sandbox the host
+/// program also ends when this app's `flatpak-spawn` is killed or the app exits.
+pub fn command_tied(program: &str) -> Command {
+    if in_flatpak() {
+        let mut c = Command::new("flatpak-spawn");
+        c.arg("--host").arg("--watch-bus").arg(program);
+        c
+    } else {
+        Command::new(program)
+    }
+}
+
 /// The host path of an executable found in the host's PATH.
 /// Found programs are remembered; missing ones are looked up again next time,
 /// so installing a tool while the app runs is noticed.

@@ -68,6 +68,12 @@ pub mod qobject {
         #[qinvokable]
         fn set_bypass(self: Pin<&mut Backend>, chain: i32, bypass: bool);
         #[qinvokable]
+        fn set_meter(self: Pin<&mut Backend>, chain: i32, on: bool);
+        #[qinvokable]
+        fn meter_levels(self: Pin<&mut Backend>) -> QString;
+        #[qinvokable]
+        fn reset_meter(self: Pin<&mut Backend>);
+        #[qinvokable]
         fn make_default(self: Pin<&mut Backend>, chain: i32);
         #[qinvokable]
         fn config_text(self: &Backend, chain: i32) -> QString;
@@ -133,7 +139,7 @@ pub mod qobject {
 
 use crate::model::{config_dir, ir_dir, make_slug, Chain, Effect, EqBand, Store};
 use crate::pipewire::{self, Device, State};
-use crate::{confgen, eq, host, plugins, presets};
+use crate::{confgen, eq, host, meter, plugins, presets};
 use core::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
@@ -153,6 +159,8 @@ pub struct BackendRust {
     applied: HashMap<String, pipewire::Running>,
     /// Consecutive polls each chain was quiet.
     quiet_polls: HashMap<String, u32>,
+    /// The level meter, while it is shown.
+    meter: Option<meter::ChainMeter>,
 }
 
 impl Default for BackendRust {
@@ -176,6 +184,7 @@ impl Default for BackendRust {
             states: HashMap::new(),
             applied,
             quiet_polls: HashMap::new(),
+            meter: None,
         }
     }
 }
@@ -610,6 +619,102 @@ impl qobject::Backend {
         if enabled {
             self.apply(chain);
         }
+    }
+
+    /// Starts metering a chain (stopping any other), or stops metering.
+    fn set_meter(mut self: Pin<&mut Self>, chain: i32, on: bool) {
+        let id = self.rust().chain(chain).map(|c| c.id.clone());
+        let r = self.as_mut().rust_mut().get_mut();
+        match id {
+            Some(id) if on => {
+                if r.meter.as_ref().is_none_or(|m| m.chain_id != id) {
+                    r.meter = Some(meter::ChainMeter::new(&id));
+                }
+            }
+            _ => r.meter = None,
+        }
+    }
+
+    fn reset_meter(mut self: Pin<&mut Self>) {
+        if let Some(m) = self.as_mut().rust_mut().get_mut().meter.as_mut() {
+            m.input.reset();
+            m.output.reset();
+        }
+    }
+
+    /// The meter's levels as JSON, polled a few times a second while it is shown.
+    fn meter_levels(mut self: Pin<&mut Self>) -> QString {
+        let r = self.as_mut().rust_mut().get_mut();
+        let Some(m) = r.meter.as_mut() else { return qs(r#"{"on":false}"#) };
+        let Some(chain) = r.store.chains.iter().find(|c| c.id == m.chain_id).cloned() else {
+            r.meter = None;
+            return qs(r#"{"on":false}"#);
+        };
+        let running = chain.enabled && r.states.get(&chain.id).copied() == Some(State::Active);
+        let mut note = String::new();
+        if !running {
+            m.input.recorder = None;
+            m.output.recorder = None;
+            note = "Start the chain to see its levels.".into();
+        } else {
+            let dead = |s: &mut meter::Side| s.recorder.as_mut().is_none_or(|rec| rec.ended());
+            if (dead(&mut m.input) || dead(&mut m.output)) && std::time::Instant::now() >= m.next_try {
+                m.next_try = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                if !host::has("pw-record") {
+                    note = "pw-record was not found. It comes with PipeWire's tools (the pipewire-utils package on Fedora).".into();
+                } else {
+                    match pipewire::meter_taps(&chain) {
+                        Err(e) => note = e,
+                        Ok((tin, tout)) => {
+                            let ch = chain.positions().len();
+                            if dead(&mut m.input) {
+                                m.input.recorder = if tin.node.is_empty() {
+                                    None
+                                } else {
+                                    match meter::Recorder::start(&tin, ch, "in") {
+                                        Ok(rec) => Some(rec),
+                                        Err(e) => {
+                                            note = e;
+                                            None
+                                        }
+                                    }
+                                };
+                            }
+                            if dead(&mut m.output) {
+                                m.output.recorder = match tout.map(|t| meter::Recorder::start(&t, ch, "out")) {
+                                    Some(Ok(rec)) => Some(rec),
+                                    Some(Err(e)) => {
+                                        note = e;
+                                        None
+                                    }
+                                    None => None,
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            if note.is_empty() && m.output.recorder.is_none() {
+                note = "The chain's output isn't connected to a device yet.".into();
+            }
+        }
+        let side = |s: &mut meter::Side| {
+            let recent = s.poll();
+            serde_json::json!({
+                "active": s.recorder.is_some(),
+                "label": s.recorder.as_ref().map(|r| r.tap.label.clone()).unwrap_or_default(),
+                "recent": recent,
+                "max": s.max,
+                "overs": s.overs,
+            })
+        };
+        let v = serde_json::json!({
+            "on": true,
+            "note": note,
+            "in": side(&mut m.input),
+            "out": side(&mut m.output),
+        });
+        qs(v.to_string())
     }
 
     fn make_default(mut self: Pin<&mut Self>, chain: i32) {

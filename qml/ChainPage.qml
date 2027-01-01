@@ -10,6 +10,7 @@ Pane {
 
     property var chain: null
     property int chainIndex: -1
+    property bool showMeter: false
     property var devices: []
     property int selectedEffect: -1
 
@@ -402,6 +403,12 @@ Pane {
             }
         }
 
+        LevelMeter {
+            Layout.fillWidth: true
+            visible: page.showMeter
+            chainIndex: page.chainIndex
+        }
+
         // The status and the buttons share a row when there is room; otherwise
         // the status goes above the buttons.
         GridLayout {
@@ -452,6 +459,16 @@ Pane {
             spacing: 8
 
             Item { Layout.fillWidth: true; visible: bottomBar.twoRows }
+            Button {
+                text: qsTr("Levels")
+                icon.name: "audio-volume-high"
+                checkable: true
+                checked: page.showMeter
+                onToggled: page.showMeter = checked
+                ToolTip.text: qsTr("Show peak levels going into this chain and reaching its device, with a light that shows clipping")
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+            }
             Button {
                 id: bypassButton
                 text: qsTr("Bypass All")

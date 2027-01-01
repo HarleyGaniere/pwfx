@@ -1,6 +1,7 @@
 mod bridge;
 mod confgen;
 mod eq;
+mod meter;
 mod host;
 mod model;
 mod pipewire;

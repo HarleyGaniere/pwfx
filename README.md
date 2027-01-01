@@ -45,6 +45,12 @@ Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
   compare. Each channel has a split before the effects and a mixer after
   them, so switching only changes two mixer gains in the running chain: no
   restart and no gap. The effects keep running while bypassed.
+- **Levels** shows peak meters for what goes into a chain and what reaches
+  its device. The red **CLIP** light comes on, and stays on until clicked,
+  when the output reaches 0 dBFS, where it is clipped on its way to the
+  device. The amber **OVER** light shows input above 0 dBFS, which is fine
+  inside a chain, since effects work in floating point. The meters record
+  with `pw-record` as passive streams, only while they are shown.
 - Presets: `~/.config/pwfx/presets/`. **Presets…** next to an effect's name
   saves or loads that effect's settings; presets for a plugin only show for
   that plugin. **More → Chain Presets…** saves or loads a chain's whole list
