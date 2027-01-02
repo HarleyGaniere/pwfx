@@ -49,6 +49,9 @@ pub struct Effect {
     pub kind: String,
     pub enabled: bool,
     pub title: String,
+    /// Stays in the path during Bypass All, for effects that protect the
+    /// output (a volume cap, a limiter) rather than shape the sound.
+    pub keep_on_bypass: bool,
 
     // Equalizer
     pub preamp: f64,
@@ -86,6 +89,7 @@ impl Default for Effect {
             kind: "eq".into(),
             enabled: true,
             title: String::new(),
+            keep_on_bypass: false,
             preamp: 0.0,
             bands: Vec::new(),
             file: String::new(),

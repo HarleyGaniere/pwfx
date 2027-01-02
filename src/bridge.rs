@@ -57,6 +57,8 @@ pub mod qobject {
         #[qinvokable]
         fn set_effect_title(self: Pin<&mut Backend>, chain: i32, effect: i32, title: &QString);
         #[qinvokable]
+        fn set_effect_keep_on_bypass(self: Pin<&mut Backend>, chain: i32, effect: i32, keep: bool);
+        #[qinvokable]
         fn effect_json(self: &Backend, chain: i32, effect: i32) -> QString;
         #[qinvokable]
         fn update_effect(self: Pin<&mut Backend>, chain: i32, effect: i32, json: &QString);
@@ -200,6 +202,7 @@ struct EffectView {
     type_name: &'static str,
     title: String,
     enabled: bool,
+    keep_on_bypass: bool,
 }
 
 #[derive(Serialize)]
@@ -306,6 +309,7 @@ impl BackendRust {
                             type_name: Effect::type_name(&e.kind),
                             title: e.title.clone(),
                             enabled: e.enabled,
+                            keep_on_bypass: e.keep_on_bypass,
                         })
                         .collect(),
                 }
@@ -546,6 +550,17 @@ impl qobject::Backend {
         self.changed();
     }
 
+    fn set_effect_keep_on_bypass(mut self: Pin<&mut Self>, chain: i32, effect: i32, keep: bool) {
+        {
+            let Some(e) = self.as_mut().rust_mut().get_mut().effect_mut(chain, effect) else { return };
+            if e.keep_on_bypass == keep {
+                return;
+            }
+            e.keep_on_bypass = keep;
+        }
+        self.changed();
+    }
+
     fn effect_json(&self, chain: i32, effect: i32) -> QString {
         let e = self.rust().chain(chain).and_then(|c| idx(effect).and_then(|i| c.effects.get(i)));
         qs(e.map(|e| serde_json::to_string(e).unwrap_or_default()).unwrap_or_else(|| "null".into()))
@@ -563,6 +578,7 @@ impl qobject::Backend {
             new.kind = e.kind.clone();
             new.title = e.title.clone();
             new.enabled = e.enabled;
+            new.keep_on_bypass = e.keep_on_bypass;
             *e = new;
         }
         self.changed();

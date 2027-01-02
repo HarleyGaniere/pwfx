@@ -241,7 +241,9 @@ Pane {
                                             color: fxDelegate.highlighted ? fxDelegate.palette.highlightedText : fxDelegate.palette.text
                                         }
                                         Label {
-                                            text: fxDelegate.modelData.summary
+                                            text: fxDelegate.modelData.keepOnBypass
+                                                  ? qsTr("%1 · kept on bypass").arg(fxDelegate.modelData.summary)
+                                                  : fxDelegate.modelData.summary
                                             elide: Text.ElideRight
                                             opacity: 0.7
                                             font.pointSize: Qt.application.font.pointSize * 0.9
@@ -350,6 +352,18 @@ Pane {
                                             Backend.setEffectTitle(page.chainIndex, page.selectedEffect, text)
                                     }
                                 }
+                                CheckBox {
+                                    text: qsTr("Keep on bypass")
+                                    checked: page.currentEffect ? page.currentEffect.keepOnBypass : false
+                                    enabled: page.currentEffect !== null
+                                    onToggled: {
+                                        Backend.setEffectKeepOnBypass(page.chainIndex, page.selectedEffect, checked)
+                                        page.edited()
+                                    }
+                                    ToolTip.text: qsTr("Keep this effect running during Bypass All, for effects that protect your ears or the output, such as a volume cap or a limiter. Bypass All then compares everything else.")
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 600
+                                }
                                 Button {
                                     text: qsTr("Presets…")
                                     icon.name: "bookmarks"
@@ -446,7 +460,9 @@ Pane {
                     if (c.state === "failed") return qsTr("The chain failed to start. See More → Show Service Log.")
                     if (c.dirty) return qsTr("Changes not applied yet.")
                     if (c.bypass && c.effects.length && c.state === "active")
-                        return qsTr("Bypassed: playing without effects. Press Ctrl+B to compare.")
+                        return c.effects.some(e => e.keepOnBypass)
+                            ? qsTr("Bypassed: playing without effects, except those kept on bypass. Press Ctrl+B to compare.")
+                            : qsTr("Bypassed: playing without effects. Press Ctrl+B to compare.")
                     if (c.state === "active") return qsTr("Running as “%1”.").arg(c.nodeName)
                     if (c.state === "activating") return qsTr("Starting…")
                     return qsTr("Not running.")

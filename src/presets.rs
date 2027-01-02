@@ -141,6 +141,7 @@ pub fn load_effect(base: &Path, file: &str, current: &Effect) -> Result<Effect, 
     e.kind = current.kind.clone();
     e.enabled = current.enabled;
     e.title = current.title.clone();
+    e.keep_on_bypass = current.keep_on_bypass;
     Ok(e)
 }
 

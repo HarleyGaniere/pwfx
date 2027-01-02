@@ -205,9 +205,28 @@ fn graph(chain: &Chain) -> Stage {
     graph_in(chain, Form::Full)
 }
 
+/// Links `b` after `a`, channel by channel.
+fn join(a: Option<Stage>, b: Stage, ch: usize) -> Option<Stage> {
+    Some(match a {
+        None => b,
+        Some(mut a) => {
+            for c in 0..ch {
+                a.links.push((a.outs[c].clone(), b.ins[c].clone()));
+            }
+            a.nodes.extend(b.nodes);
+            a.links.extend(b.links);
+            a.outs = b.outs;
+            a
+        }
+    })
+}
+
 fn graph_in(chain: &Chain, form: Form) -> Stage {
     let ch = chain.positions().len();
     let mut all: Option<Stage> = None;
+    // Consecutive effects that Bypass All switches off, not yet wrapped.
+    let mut run: Option<Stage> = None;
+    let mut runs = 0;
     for (i, e) in chain.effects.iter().enumerate() {
         if !e.enabled && (form == Form::Compact || !neutral_bypass(e)) {
             continue;
@@ -216,36 +235,36 @@ fn graph_in(chain: &Chain, form: Form) -> Stage {
         if st.nodes.is_empty() {
             continue;
         }
-        all = Some(match all {
-            None => st,
-            Some(mut a) => {
-                for c in 0..ch {
-                    a.links.push((a.outs[c].clone(), st.ins[c].clone()));
-                }
-                a.nodes.extend(st.nodes);
-                a.links.extend(st.links);
-                a.outs = st.outs;
-                a
+        if e.keep_on_bypass {
+            if let Some(r) = run.take() {
+                all = join(all, with_bypass(r, ch, chain.bypass, runs), ch);
+                runs += 1;
             }
-        });
+            all = join(all, st, ch);
+        } else {
+            run = join(run, st, ch);
+        }
     }
-    match all {
-        Some(fx) => with_bypass(fx, ch, chain.bypass),
-        None => serial("passthrough", ch, &[Node::builtin("copy")]),
+    if let Some(r) = run.take() {
+        all = join(all, with_bypass(r, ch, chain.bypass, runs), ch);
     }
+    all.unwrap_or_else(|| serial("passthrough", ch, &[Node::builtin("copy")]))
 }
 
 /// Puts a split before and a mixer after the effects of each channel. The
 /// mixer plays the effects (Gain 1) or the unchanged input (Gain 2), so
 /// bypassing everything for a comparison is a value change in the running
 /// chain, not a restart.
-fn with_bypass(fx: Stage, ch: usize, bypass: bool) -> Stage {
+/// `run` numbers the groups of effects when effects kept during Bypass All
+/// split the chain into several.
+fn with_bypass(fx: Stage, ch: usize, bypass: bool, run: usize) -> Stage {
+    let prefix = if run == 0 { "bypass".to_string() } else { format!("bypass{run}") };
     let mut st = Stage::default();
     for c in 0..ch {
         let mut split = Node::builtin("copy");
-        split.name = format!("bypass_c{c}_in");
+        split.name = format!("{prefix}_c{c}_in");
         let mut mix = Node::builtin("mixer");
-        mix.name = format!("bypass_c{c}_out");
+        mix.name = format!("{prefix}_c{c}_out");
         mix.control = vec![
             ("Gain 1".into(), if bypass { 0.0 } else { 1.0 }),
             ("Gain 2".into(), if bypass { 1.0 } else { 0.0 }),
@@ -593,6 +612,36 @@ mod tests {
         let c = chain();
         assert!(!standalone(&c).contains("libpipewire-module-filter-chain\n        flags = [ nofail ]"));
         assert!(drop_in(&c).contains("libpipewire-module-filter-chain\n        flags = [ nofail ]"));
+    }
+
+    #[test]
+    fn kept_effects_stay_during_bypass_all() {
+        let mut a = chain();
+        for (db, keep) in [(3.0, false), (-10.0, true), (2.0, false), (-1.0, true)] {
+            let mut g = Effect::new("gain");
+            g.gain_db = db;
+            g.keep_on_bypass = keep;
+            a.effects.push(g);
+        }
+        let g = graph(&a);
+        // Each effect that is switched off gets its own split and mixer; kept ones sit between them.
+        assert_eq!(g.ins, vec!["bypass_c0_in:In", "bypass_c1_in:In"]);
+        assert!(g.links.contains(&("bypass_c0_out:Out".into(), "fx1_c0_0:In".into())));
+        assert!(g.links.contains(&("fx1_c0_0:Out".into(), "bypass1_c0_in:In".into())));
+        assert!(g.links.contains(&("bypass1_c0_out:Out".into(), "fx3_c0_0:In".into())));
+        assert_eq!(g.outs, vec!["fx3_c0_0:Out", "fx3_c1_0:Out"]);
+        // Bypassing still only changes mixer gains, and leaves the kept effects alone.
+        let mut b = a.clone();
+        b.bypass = true;
+        let ch = changed_controls(&a, &b, Form::Full).expect("still live");
+        assert_eq!(ch.len(), 8);
+        assert!(ch.iter().all(|(k, _)| k.starts_with("bypass")));
+        // Only kept effects: nothing to bypass.
+        let mut k = chain();
+        let mut g = Effect::new("gain");
+        g.keep_on_bypass = true;
+        k.effects.push(g);
+        assert!(graph(&k).nodes.iter().all(|n| !n.name.starts_with("bypass")));
     }
 
     #[test]

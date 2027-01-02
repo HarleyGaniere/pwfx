@@ -45,6 +45,9 @@ Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
   compare. Each channel has a split before the effects and a mixer after
   them, so switching only changes two mixer gains in the running chain: no
   restart and no gap. The effects keep running while bypassed.
+  Effects ticked **Keep on bypass**, such as a volume cap or a limiter, stay
+  in the path during Bypass All, so comparing never skips what protects your
+  ears.
 - **Levels** shows peak meters for what goes into a chain and what reaches
   its device. The red **CLIP** light comes on, and stays on until clicked,
   when the output reaches 0 dBFS, where it is clipped on its way to the
