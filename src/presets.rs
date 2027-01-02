@@ -176,6 +176,8 @@ fn kind_name(e: &Effect) -> String {
         "delay" => "Delay".into(),
         "gain" => "Gain".into(),
         "cap" => "Volume cap".into(),
+        "drive" => "Drive & cap".into(),
+        "boost" => "Boost".into(),
         _ if !e.plugin_name.is_empty() => e.plugin_name.clone(),
         "ladspa" => "LADSPA plugin".into(),
         "lv2" => "LV2 plugin".into(),

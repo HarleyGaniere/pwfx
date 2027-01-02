@@ -522,8 +522,11 @@ impl qobject::Backend {
         let index = {
             let Some(c) = self.as_mut().rust_mut().get_mut().chain_mut(chain) else { return -1 };
             let mut e = Effect::new(&kind);
-            if kind == "cap" {
+            if matches!(kind.as_str(), "cap" | "drive" | "boost") {
                 e.plugin = plugins::lsp_ladspa().unwrap_or_default();
+            }
+            if kind == "drive" {
+                e.valve_plugin = plugins::find_ladspa("valve_1209.so").unwrap_or_default();
             }
             c.effects.push(e);
             c.effects.len() as i32 - 1
@@ -611,8 +614,13 @@ impl qobject::Backend {
     fn apply(mut self: Pin<&mut Self>, chain: i32) -> bool {
         // A volume cap added before LSP Plugins was installed finds it now.
         if let Some(c) = self.as_mut().rust_mut().get_mut().chain_mut(chain) {
-            for e in c.effects.iter_mut().filter(|e| e.kind == "cap" && e.plugin.is_empty()) {
-                e.plugin = plugins::lsp_ladspa().unwrap_or_default();
+            for e in c.effects.iter_mut().filter(|e| matches!(e.kind.as_str(), "cap" | "drive" | "boost")) {
+                if e.plugin.is_empty() {
+                    e.plugin = plugins::lsp_ladspa().unwrap_or_default();
+                }
+                if e.kind == "drive" && e.valve_plugin.is_empty() {
+                    e.valve_plugin = plugins::find_ladspa("valve_1209.so").unwrap_or_default();
+                }
             }
         }
         let Some(c) = self.rust().chain(chain).cloned() else { return false };

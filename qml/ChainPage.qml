@@ -268,6 +268,14 @@ Pane {
                                 MenuItem { text: qsTr("Impulse response"); icon.name: "audio-x-generic"; onTriggered: page.addEffect("convolver") }
                                 MenuItem { text: qsTr("Gain"); icon.name: "audio-volume-high"; onTriggered: page.addEffect("gain") }
                                 MenuItem { text: qsTr("Delay"); icon.name: "chronometer"; onTriggered: page.addEffect("delay") }
+                                MenuItem { text: qsTr("Boost"); icon.name: "audio-volume-high"; onTriggered: page.addEffect("boost") }
+                                MenuItem {
+                                    text: qsTr("Drive && cap")
+                                    icon.name: "audio-volume-medium"
+                                    visible: page.isOutput
+                                    height: visible ? implicitHeight : 0
+                                    onTriggered: page.addEffect("drive")
+                                }
                                 MenuItem {
                                     text: qsTr("Volume cap")
                                     icon.name: "audio-volume-medium"
@@ -405,6 +413,8 @@ Pane {
                                     case "delay": return delayEditor
                                     case "gain": return gainEditor
                                     case "cap": return capEditor
+                                    case "boost": return boostEditor
+                                    case "drive": return driveEditor
                                     case "ladspa": return ladspaEditor
                                     case "lv2": return lv2Editor
                                     }
@@ -602,6 +612,14 @@ Pane {
     Component { id: convolverEditor; ConvolverEditor {} }
     Component { id: delayEditor; DelayEditor {} }
     Component { id: gainEditor; GainEditor {} }
+    Component { id: boostEditor; BoostEditor {} }
+    Component {
+        id: driveEditor
+        DriveEditor {
+            chainIndex: page.chainIndex
+            chainRunning: page.chain !== null && page.chain.state === "active"
+        }
+    }
     Component {
         id: capEditor
         CapEditor {

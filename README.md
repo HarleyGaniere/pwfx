@@ -55,6 +55,11 @@ Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
   **Calibrate…** plays pink noise straight to the chain's device: measure it
   with a sound level meter set to dB(A), enter the reading, and the limit
   means real dB(A) at your ears as long as the volume knobs stay put.
+- **Boost** (Add → Boost) raises quiet music toward a loudness target, by up
+  to a set amount (LSP Autogain), or adds a fixed gain, like a volume booster.
+- **Drive & cap** (Add → Drive & cap) is valve saturation (swh-plugins) and
+  LSP Compressor, then a volume cap, with only their main settings. Bypass All
+  switches off the drive and compressor and keeps the cap.
 - **Levels** shows peak meters for what goes into a chain and what reaches
   its device. The red **CLIP** light comes on, and stays on until clicked,
   when the output reaches 0 dBFS, where it is clipped on its way to the

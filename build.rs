@@ -11,6 +11,8 @@ fn main() {
         "qml/DelayEditor.qml",
         "qml/GainEditor.qml",
         "qml/CapEditor.qml",
+        "qml/BoostEditor.qml",
+        "qml/DriveEditor.qml",
         "qml/PluginEditor.qml",
         "qml/PluginBrowser.qml",
         "qml/TextDialog.qml",

@@ -195,20 +195,58 @@ pub fn cap_levels(e: &Effect) -> (f64, f64) {
     (target, threshold)
 }
 
+fn controls_of(c: &[(&str, f64)]) -> Vec<(String, f64)> {
+    c.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+}
+
+fn db_to_g(db: f64) -> f64 {
+    10f64.powf(db / 20.0)
+}
+
+/// LSP plugins in a row, each instanced per stereo pair (or once, mono, for
+/// a mono chain): `parts` are (node name part, plugin label without
+/// _mono/_stereo, controls).
+fn lsp_serial(plugin: &str, prefix: &str, ch: usize, parts: &[(&str, &str, Vec<(String, f64)>)]) -> Stage {
+    let mut st = Stage::default();
+    if plugin.is_empty() || ch == 0 || parts.is_empty() {
+        return st;
+    }
+    let mono = ch == 1;
+    let kind = if mono { "mono" } else { "stereo" };
+    let ins: &[&str] = if mono { &["Input"] } else { &["Input L", "Input R"] };
+    let outs: &[&str] = if mono { &["Output"] } else { &["Output L", "Output R"] };
+    let name = |part: &str, i: usize| format!("{prefix}_{part}{i}");
+    for i in 0..ch.div_ceil(ins.len()) {
+        for (part, label, control) in parts {
+            st.nodes.push(Node {
+                kind: "ladspa",
+                name: name(part, i),
+                label: format!("http://lsp-plug.in/plugins/ladspa/{label}_{kind}"),
+                plugin: plugin.to_string(),
+                control: control.clone(),
+                config: Vec::new(),
+            });
+        }
+        for w in parts.windows(2) {
+            for (p, o) in ins.iter().zip(outs) {
+                st.links.push((port(&name(w[0].0, i), o), port(&name(w[1].0, i), p)));
+            }
+        }
+    }
+    let (first, last) = (parts[0].0, parts[parts.len() - 1].0);
+    for c in 0..ch {
+        let (i, p) = (c / ins.len(), c % ins.len());
+        st.ins.push(port(&name(first, i), ins[p]));
+        st.outs.push(port(&name(last, i), outs[p]));
+    }
+    st
+}
+
 /// A volume cap: LSP Autogain that can only turn down, measuring A-weighted
 /// like a sound level meter, then LSP Limiter for the peaks it is too slow for.
 fn build_cap(e: &Effect, prefix: &str, ch: usize) -> Stage {
-    let mut st = Stage::default();
-    if e.plugin.is_empty() || ch == 0 {
-        return st;
-    }
     let (target, threshold) = cap_levels(e);
-    let mono = ch == 1;
-    let kind = if mono { "mono" } else { "stereo" };
-    let ports: &[&str] = if mono { &["Input"] } else { &["Input L", "Input R"] };
-    let outs: &[&str] = if mono { &["Output"] } else { &["Output L", "Output R"] };
-    let set = |c: &[(&str, f64)]| c.iter().map(|(k, v)| (k.to_string(), *v)).collect::<Vec<_>>();
-    let gain = set(&[
+    let gain = controls_of(&[
         ("Weighting function", 1.0),
         ("Desired loudness level (LUFS)", target),
         ("Enable maximum amplification gain limitation", 1.0),
@@ -217,28 +255,67 @@ fn build_cap(e: &Effect, prefix: &str, ch: usize) -> Stage {
         ("Sidechain lookahead (ms)", 0.0),
     ]);
     // Gain boost would raise the output by as much as the threshold lowers it.
-    let limit = set(&[("Threshold (G)", 10f64.powf(threshold / 20.0)), ("Gain boost", 0.0), ("Lookahead (ms)", 1.0)]);
-    for i in 0..ch.div_ceil(ports.len()) {
-        for (part, label, control) in [("ag", "autogain", &gain), ("lim", "limiter", &limit)] {
-            st.nodes.push(Node {
-                kind: "ladspa",
-                name: format!("{prefix}_{part}{i}"),
-                label: format!("http://lsp-plug.in/plugins/ladspa/{label}_{kind}"),
-                plugin: e.plugin.clone(),
-                control: control.clone(),
-                config: Vec::new(),
-            });
-        }
-        for (p, o) in ports.iter().zip(outs) {
-            st.links.push((port(&format!("{prefix}_ag{i}"), o), port(&format!("{prefix}_lim{i}"), p)));
-        }
+    let limit = controls_of(&[("Threshold (G)", db_to_g(threshold)), ("Gain boost", 0.0), ("Lookahead (ms)", 1.0)]);
+    lsp_serial(&e.plugin, prefix, ch, &[("ag", "autogain", gain), ("lim", "limiter", limit)])
+}
+
+/// The drive of Drive & cap: valve saturation per channel (if installed),
+/// then LSP Compressor.
+fn build_drive(e: &Effect, prefix: &str, ch: usize) -> Stage {
+    let comp = controls_of(&[
+        ("Attack threshold (G)", db_to_g(e.comp_threshold_db)),
+        ("Ratio", e.comp_ratio),
+        ("Attack time (ms)", e.comp_attack_ms),
+        ("Release time (ms)", e.comp_release_ms),
+        ("Makeup gain (G)", db_to_g(e.comp_makeup_db)),
+        ("Sidechain lookahead (ms)", 0.0),
+    ]);
+    let st = lsp_serial(&e.plugin, &format!("{prefix}d"), ch, &[("comp", "compressor", comp)]);
+    if e.valve_plugin.is_empty() || st.nodes.is_empty() {
+        return st;
     }
+    let mut valve = Node {
+        kind: "ladspa",
+        label: "valve".into(),
+        plugin: e.valve_plugin.clone(),
+        control: controls_of(&[("Distortion level", e.drive_level), ("Distortion character", e.drive_character)]),
+        ..Default::default()
+    };
+    let mut v = Stage::default();
     for c in 0..ch {
-        let (i, p) = (c / ports.len(), c % ports.len());
-        st.ins.push(port(&format!("{prefix}_ag{i}"), ports[p]));
-        st.outs.push(port(&format!("{prefix}_lim{i}"), outs[p]));
+        valve.name = format!("{prefix}d_valve_c{c}");
+        v.ins.push(port(&valve.name, "Input"));
+        v.outs.push(port(&valve.name, "Output"));
+        v.nodes.push(valve.clone());
     }
-    st
+    join(Some(v), st, ch).unwrap_or_default()
+}
+
+/// Boost: LSP Autogain that raises quiet music toward a loudness, up to a
+/// limit, or a fixed gain.
+fn build_boost(e: &Effect, prefix: &str, ch: usize) -> Stage {
+    if !e.boost_auto {
+        return serial(prefix, ch, &[gain_node(e.gain_db)]);
+    }
+    let gain = controls_of(&[
+        ("Weighting function", 5.0),
+        ("Desired loudness level (LUFS)", e.boost_target_lufs.clamp(-60.0, 0.0)),
+        ("Enable maximum amplification gain limitation", 1.0),
+        ("The maximum amplification gain (dB)", e.boost_max_db.clamp(0.0, 108.0)),
+        ("The level of silence (LUFS)", -60.0),
+        ("Enable quick amplifier", 0.0),
+        ("Sidechain lookahead (ms)", 0.0),
+    ]);
+    lsp_serial(&e.plugin, prefix, ch, &[("ag", "autogain", gain)])
+}
+
+/// An effect as the parts Bypass All treats separately: (stage, kept during
+/// Bypass All). Drive & cap compares its drive but keeps its cap.
+fn build_parts(e: &Effect, prefix: &str, ch: usize, bypass: bool, form: Form) -> Vec<(Stage, bool)> {
+    if e.kind == "drive" {
+        return vec![(build_drive(e, prefix, ch), false), (build_cap(e, prefix, ch), e.keep_on_bypass)];
+    }
+    vec![(build_effect(e, prefix, ch, bypass, form), e.keep_on_bypass)]
 }
 
 /// Builds an effect; `bypass` builds it with neutral values (see `neutral_bypass`).
@@ -249,6 +326,7 @@ fn build_effect(e: &Effect, prefix: &str, ch: usize, bypass: bool, form: Form) -
         "delay" => build_delay(e, prefix, ch, bypass),
         "gain" => build_gain(e, prefix, ch, bypass),
         "cap" => build_cap(e, prefix, ch),
+        "boost" => build_boost(e, prefix, ch),
         "ladspa" | "lv2" => build_plugin(e, prefix, ch),
         _ => Stage::default(),
     }
@@ -285,18 +363,19 @@ fn graph_in(chain: &Chain, form: Form) -> Stage {
         if !e.enabled && (form == Form::Compact || !neutral_bypass(e)) {
             continue;
         }
-        let st = build_effect(e, &format!("fx{i}"), ch, !e.enabled, form);
-        if st.nodes.is_empty() {
-            continue;
-        }
-        if e.keep_on_bypass {
-            if let Some(r) = run.take() {
-                all = join(all, with_bypass(r, ch, chain.bypass, runs), ch);
-                runs += 1;
+        for (st, keep) in build_parts(e, &format!("fx{i}"), ch, !e.enabled, form) {
+            if st.nodes.is_empty() {
+                continue;
             }
-            all = join(all, st, ch);
-        } else {
-            run = join(run, st, ch);
+            if keep {
+                if let Some(r) = run.take() {
+                    all = join(all, with_bypass(r, ch, chain.bypass, runs), ch);
+                    runs += 1;
+                }
+                all = join(all, st, ch);
+            } else {
+                run = join(run, st, ch);
+            }
         }
     }
     if let Some(r) = run.take() {
@@ -700,6 +779,43 @@ mod tests {
         assert_eq!(graph(&m).ins, vec!["fx0_ag0:Input"]);
         cap.plugin.clear();
         assert!(build_cap(&cap, "fx0", 2).nodes.is_empty());
+    }
+
+    #[test]
+    fn drive_and_boost() {
+        let lsp = "/usr/lib64/ladspa/lsp-plugins-ladspa.so";
+        let mut a = chain();
+        let mut b = Effect::new("boost");
+        b.plugin = lsp.into();
+        let mut d = Effect::new("drive");
+        d.plugin = lsp.into();
+        d.valve_plugin = "/usr/lib64/ladspa/valve_1209.so".into();
+        a.effects.push(b.clone());
+        a.effects.push(d.clone());
+        let g = graph(&a);
+        // [Bypass All: boost → valve → compressor] → autogain cap → limiter.
+        assert_eq!(g.ins, vec!["bypass_c0_in:In", "bypass_c1_in:In"]);
+        assert!(g.links.contains(&("bypass_c0_in:Out".into(), "fx0_ag0:Input L".into())));
+        assert!(g.links.contains(&("fx0_ag0:Output L".into(), "fx1d_valve_c0:Input".into())));
+        assert!(g.links.contains(&("fx1d_valve_c1:Output".into(), "fx1d_comp0:Input R".into())));
+        assert!(g.links.contains(&("fx1d_comp0:Output L".into(), "bypass_c0_out:In 1".into())));
+        assert!(g.links.contains(&("bypass_c0_out:Out".into(), "fx1_ag0:Input L".into())));
+        assert_eq!(g.outs, vec!["fx1_lim0:Output L", "fx1_lim0:Output R"]);
+        let text = standalone(&a);
+        assert!(text.contains("\"Weighting function\" = 5"));
+        assert!(text.contains("\"Distortion level\" = 0.3"));
+        // Settings change live.
+        let mut c = a.clone();
+        c.effects[1].comp_ratio = 8.0;
+        c.effects[0].boost_target_lufs = -16.0;
+        assert_eq!(changed_controls(&a, &c, Form::Full).expect("live").len(), 2);
+        // A fixed boost is a plain gain.
+        b.boost_auto = false;
+        assert_eq!(b.gain_db, 9.5);
+        assert_eq!(build_boost(&b, "fx0", 2).nodes[0].label, "bq_highshelf");
+        // Without the valve plugin, the drive is the compressor alone.
+        d.valve_plugin.clear();
+        assert_eq!(build_drive(&d, "fx1", 2).nodes.len(), 1);
     }
 
     #[test]

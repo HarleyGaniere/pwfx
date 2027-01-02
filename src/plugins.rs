@@ -360,9 +360,14 @@ pub fn scan_ladspa() -> (Vec<PluginInfo>, Vec<ScanError>) {
 /// None when PipeWire's libraries weren't found at all.
 /// The host path of the LSP Plugins LADSPA library, which the volume cap uses.
 pub fn lsp_ladspa() -> Option<String> {
+    find_ladspa("lsp-plugins-ladspa.so")
+}
+
+/// The host path of a LADSPA library, by file name.
+pub fn find_ladspa(file: &str) -> Option<String> {
     ladspa_dirs()
         .into_iter()
-        .map(|d| d.join("lsp-plugins-ladspa.so"))
+        .map(|d| d.join(file))
         .find(|f| f.is_file())
         .map(|f| host::to_host(&f).to_string_lossy().into_owned())
 }

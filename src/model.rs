@@ -92,6 +92,22 @@ pub struct Effect {
     pub cap_offset_db: f64,
     /// Whether `cap_offset_db` was measured rather than estimated.
     pub cap_calibrated: bool,
+
+    // Drive & cap: valve saturation and LSP Compressor, then the volume cap.
+    /// The Valve saturation (swh-plugins) library; without it there is no valve.
+    pub valve_plugin: String,
+    pub drive_level: f64,
+    pub drive_character: f64,
+    pub comp_threshold_db: f64,
+    pub comp_ratio: f64,
+    pub comp_attack_ms: f64,
+    pub comp_release_ms: f64,
+    pub comp_makeup_db: f64,
+
+    // Boost: LSP Autogain raising quiet music, or a fixed gain (`gain_db`).
+    pub boost_auto: bool,
+    pub boost_target_lufs: f64,
+    pub boost_max_db: f64,
 }
 
 impl Default for Effect {
@@ -122,11 +138,22 @@ impl Default for Effect {
             cap_headroom_db: 15.0,
             cap_offset_db: 110.0,
             cap_calibrated: false,
+            valve_plugin: String::new(),
+            drive_level: 0.3,
+            drive_character: 0.5,
+            comp_threshold_db: -24.0,
+            comp_ratio: 4.0,
+            comp_attack_ms: 10.0,
+            comp_release_ms: 150.0,
+            comp_makeup_db: 0.0,
+            boost_auto: true,
+            boost_target_lufs: -14.0,
+            boost_max_db: 12.0,
         }
     }
 }
 
-pub const EFFECT_KINDS: [&str; 7] = ["eq", "convolver", "gain", "delay", "cap", "ladspa", "lv2"];
+pub const EFFECT_KINDS: [&str; 9] = ["eq", "convolver", "gain", "delay", "boost", "drive", "cap", "ladspa", "lv2"];
 
 impl Effect {
     pub fn new(kind: &str) -> Self {
@@ -135,7 +162,11 @@ impl Effect {
             e.bands.push(EqBand::default());
         }
         // A volume cap protects the listener, so comparing with Bypass All keeps it.
-        e.keep_on_bypass = kind == "cap";
+        // For Drive & cap, this keeps only its cap; the drive is still compared.
+        e.keep_on_bypass = matches!(kind, "cap" | "drive");
+        if kind == "boost" {
+            e.gain_db = 9.5;
+        }
         e
     }
 
@@ -146,6 +177,8 @@ impl Effect {
             "delay" => "Delay",
             "gain" => "Gain",
             "cap" => "Volume cap",
+            "drive" => "Drive & cap",
+            "boost" => "Boost",
             "ladspa" => "LADSPA plugin",
             "lv2" => "LV2 plugin",
             _ => "Effect",
@@ -181,7 +214,18 @@ impl Effect {
             }
             "delay" => format!("{:.2} ms", self.delay_ms),
             "gain" => format!("{:.1} dB", self.gain_db),
-            "cap" if self.plugin.is_empty() => "Needs LSP Plugins (LADSPA)".into(),
+            "cap" | "drive" | "boost" if self.plugin.is_empty() => "Needs LSP Plugins (LADSPA)".into(),
+            "boost" if self.boost_auto => {
+                format!("Up to +{:.0} dB, toward {:.0} LUFS", self.boost_max_db, self.boost_target_lufs)
+            }
+            "boost" => format!("{:+.1} dB", self.gain_db),
+            "drive" => format!(
+                "Drive {:.0}%, {:.0}:1 compression, cap {:.0} dB(A){}",
+                self.drive_level * 100.0,
+                self.comp_ratio,
+                self.cap_limit_db,
+                if self.cap_calibrated { "" } else { ", not calibrated" }
+            ),
             "cap" => format!(
                 "{:.0} dB(A), peaks {:.0} dB(A){}",
                 self.cap_limit_db,
