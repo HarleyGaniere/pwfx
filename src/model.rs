@@ -81,6 +81,17 @@ pub struct Effect {
     pub audio_in: Vec<String>,
     pub audio_out: Vec<String>,
     pub controls: Vec<ControlPort>,
+
+    // Volume cap: LSP Autogain (turn-down only, A-weighted) then LSP Limiter.
+    // `plugin` holds the LSP LADSPA library.
+    /// The loudest average level allowed, in dB(A) SPL.
+    pub cap_limit_db: f64,
+    /// How far peaks may go above the limit, in dB.
+    pub cap_headroom_db: f64,
+    /// dB(A) SPL for a level reading of 0 dB: the calibration.
+    pub cap_offset_db: f64,
+    /// Whether `cap_offset_db` was measured rather than estimated.
+    pub cap_calibrated: bool,
 }
 
 impl Default for Effect {
@@ -107,11 +118,15 @@ impl Default for Effect {
             audio_in: Vec::new(),
             audio_out: Vec::new(),
             controls: Vec::new(),
+            cap_limit_db: 80.0,
+            cap_headroom_db: 15.0,
+            cap_offset_db: 110.0,
+            cap_calibrated: false,
         }
     }
 }
 
-pub const EFFECT_KINDS: [&str; 6] = ["eq", "convolver", "gain", "delay", "ladspa", "lv2"];
+pub const EFFECT_KINDS: [&str; 7] = ["eq", "convolver", "gain", "delay", "cap", "ladspa", "lv2"];
 
 impl Effect {
     pub fn new(kind: &str) -> Self {
@@ -119,6 +134,8 @@ impl Effect {
         if kind == "eq" {
             e.bands.push(EqBand::default());
         }
+        // A volume cap protects the listener, so comparing with Bypass All keeps it.
+        e.keep_on_bypass = kind == "cap";
         e
     }
 
@@ -128,6 +145,7 @@ impl Effect {
             "convolver" => "Impulse response",
             "delay" => "Delay",
             "gain" => "Gain",
+            "cap" => "Volume cap",
             "ladspa" => "LADSPA plugin",
             "lv2" => "LV2 plugin",
             _ => "Effect",
@@ -163,6 +181,13 @@ impl Effect {
             }
             "delay" => format!("{:.2} ms", self.delay_ms),
             "gain" => format!("{:.1} dB", self.gain_db),
+            "cap" if self.plugin.is_empty() => "Needs LSP Plugins (LADSPA)".into(),
+            "cap" => format!(
+                "{:.0} dB(A), peaks {:.0} dB(A){}",
+                self.cap_limit_db,
+                self.cap_limit_db + self.cap_headroom_db,
+                if self.cap_calibrated { "" } else { ", not calibrated" }
+            ),
             "ladspa" if !self.plugin.is_empty() => format!("{} / {}", file_name(&self.plugin), self.label),
             "lv2" if !self.plugin.is_empty() => self.plugin.clone(),
             _ => "No plugin selected".into(),

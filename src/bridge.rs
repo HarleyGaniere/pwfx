@@ -138,6 +138,19 @@ pub mod qobject {
         fn load_chain_preset(self: Pin<&mut Backend>, chain: i32, file: &QString) -> bool;
         #[qinvokable]
         fn delete_preset(self: Pin<&mut Backend>, file: &QString) -> bool;
+
+        /// Plays calibration noise at `level` dBFS RMS to the chain's device,
+        /// or stops it when `level` is 0. Returns an error, or "".
+        #[qinvokable]
+        fn calibration_noise(self: Pin<&mut Backend>, chain: i32, level: f64) -> QString;
+        #[qinvokable]
+        fn calibration_playing(self: Pin<&mut Backend>) -> bool;
+        /// The level reading that noise at `level` dBFS RMS gives.
+        #[qinvokable]
+        fn calibration_reading(self: &Backend, level: f64) -> f64;
+        /// The cap's Autogain target and Limiter threshold, as JSON.
+        #[qinvokable]
+        fn cap_levels(self: &Backend, json: &QString) -> QString;
         #[qinvokable]
         fn import_chain_presets(self: Pin<&mut Backend>, url: &QString) -> bool;
         #[qinvokable]
@@ -169,6 +182,8 @@ pub struct BackendRust {
     quiet_polls: HashMap<String, u32>,
     /// The level meter, while it is shown.
     meter: Option<meter::ChainMeter>,
+    /// Calibration noise playing for a volume cap.
+    noise: Option<crate::calibrate::Noise>,
 }
 
 impl Default for BackendRust {
@@ -193,6 +208,7 @@ impl Default for BackendRust {
             applied,
             quiet_polls: HashMap::new(),
             meter: None,
+            noise: None,
         }
     }
 }
@@ -505,7 +521,11 @@ impl qobject::Backend {
         }
         let index = {
             let Some(c) = self.as_mut().rust_mut().get_mut().chain_mut(chain) else { return -1 };
-            c.effects.push(Effect::new(&kind));
+            let mut e = Effect::new(&kind);
+            if kind == "cap" {
+                e.plugin = plugins::lsp_ladspa().unwrap_or_default();
+            }
+            c.effects.push(e);
             c.effects.len() as i32 - 1
         };
         self.changed();
@@ -589,6 +609,12 @@ impl qobject::Backend {
     }
 
     fn apply(mut self: Pin<&mut Self>, chain: i32) -> bool {
+        // A volume cap added before LSP Plugins was installed finds it now.
+        if let Some(c) = self.as_mut().rust_mut().get_mut().chain_mut(chain) {
+            for e in c.effects.iter_mut().filter(|e| e.kind == "cap" && e.plugin.is_empty()) {
+                e.plugin = plugins::lsp_ladspa().unwrap_or_default();
+            }
+        }
         let Some(c) = self.rust().chain(chain).cloned() else { return false };
         let _ = self.rust().store.save();
         let active = self.rust().states.get(&c.id) == Some(&State::Active);
@@ -1040,6 +1066,37 @@ impl qobject::Backend {
             Ok(()) => self.status(qs(format!("Exported to {path}"))),
             Err(err) => self.message("Export chain", &err, ""),
         }
+    }
+
+    fn calibration_noise(mut self: Pin<&mut Self>, chain: i32, level: f64) -> QString {
+        self.as_mut().rust_mut().get_mut().noise = None;
+        if level == 0.0 {
+            return QString::default();
+        }
+        let Some(c) = self.rust().chain(chain).cloned() else { return QString::default() };
+        match crate::calibrate::Noise::start(&c, level) {
+            Ok(n) => {
+                let device = n.device.clone();
+                self.as_mut().rust_mut().get_mut().noise = Some(n);
+                self.status(qs(format!("Playing calibration noise to {device}")));
+                QString::default()
+            }
+            Err(e) => qs(e),
+        }
+    }
+
+    fn calibration_playing(mut self: Pin<&mut Self>) -> bool {
+        self.as_mut().rust_mut().get_mut().noise.as_mut().is_some_and(|n| n.playing())
+    }
+
+    fn calibration_reading(&self, level: f64) -> f64 {
+        crate::calibrate::reading(level)
+    }
+
+    fn cap_levels(&self, json: &QString) -> QString {
+        let Ok(e) = serde_json::from_str::<Effect>(&json.to_string()) else { return qs("null") };
+        let (target, threshold) = confgen::cap_levels(&e);
+        qs(json!({ "target": target, "threshold": threshold }).to_string())
     }
 
     fn open_ir_dir(&self) {

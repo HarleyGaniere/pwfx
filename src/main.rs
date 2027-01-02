@@ -1,4 +1,5 @@
 mod bridge;
+mod calibrate;
 mod confgen;
 mod eq;
 mod meter;

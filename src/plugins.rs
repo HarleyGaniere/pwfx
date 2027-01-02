@@ -358,6 +358,15 @@ pub fn scan_ladspa() -> (Vec<PluginInfo>, Vec<ScanError>) {
 /// 1.4 and later spa-0.2/filter-graph/libspa-filter-graph-plugin-lv2.so,
 /// before that pipewire-0.3/libpipewire-module-filter-chain-lv2.so.
 /// None when PipeWire's libraries weren't found at all.
+/// The host path of the LSP Plugins LADSPA library, which the volume cap uses.
+pub fn lsp_ladspa() -> Option<String> {
+    ladspa_dirs()
+        .into_iter()
+        .map(|d| d.join("lsp-plugins-ladspa.so"))
+        .find(|f| f.is_file())
+        .map(|f| host::to_host(&f).to_string_lossy().into_owned())
+}
+
 pub fn pipewire_lv2() -> Option<bool> {
     lv2_support_in(|p| host::to_sandbox(Path::new(p)).exists())
 }

@@ -188,6 +188,59 @@ fn build_plugin(e: &Effect, prefix: &str, ch: usize) -> Stage {
     st
 }
 
+/// The Autogain level target and the Limiter threshold (dBFS) of a volume cap.
+pub fn cap_levels(e: &Effect) -> (f64, f64) {
+    let target = (e.cap_limit_db - e.cap_offset_db).clamp(-60.0, 0.0);
+    let threshold = (e.cap_limit_db + e.cap_headroom_db - e.cap_offset_db).clamp(-48.0, 0.0);
+    (target, threshold)
+}
+
+/// A volume cap: LSP Autogain that can only turn down, measuring A-weighted
+/// like a sound level meter, then LSP Limiter for the peaks it is too slow for.
+fn build_cap(e: &Effect, prefix: &str, ch: usize) -> Stage {
+    let mut st = Stage::default();
+    if e.plugin.is_empty() || ch == 0 {
+        return st;
+    }
+    let (target, threshold) = cap_levels(e);
+    let mono = ch == 1;
+    let kind = if mono { "mono" } else { "stereo" };
+    let ports: &[&str] = if mono { &["Input"] } else { &["Input L", "Input R"] };
+    let outs: &[&str] = if mono { &["Output"] } else { &["Output L", "Output R"] };
+    let set = |c: &[(&str, f64)]| c.iter().map(|(k, v)| (k.to_string(), *v)).collect::<Vec<_>>();
+    let gain = set(&[
+        ("Weighting function", 1.0),
+        ("Desired loudness level (LUFS)", target),
+        ("Enable maximum amplification gain limitation", 1.0),
+        ("The maximum amplification gain (dB)", 0.0),
+        ("Enable quick amplifier", 0.0),
+        ("Sidechain lookahead (ms)", 0.0),
+    ]);
+    // Gain boost would raise the output by as much as the threshold lowers it.
+    let limit = set(&[("Threshold (G)", 10f64.powf(threshold / 20.0)), ("Gain boost", 0.0), ("Lookahead (ms)", 1.0)]);
+    for i in 0..ch.div_ceil(ports.len()) {
+        for (part, label, control) in [("ag", "autogain", &gain), ("lim", "limiter", &limit)] {
+            st.nodes.push(Node {
+                kind: "ladspa",
+                name: format!("{prefix}_{part}{i}"),
+                label: format!("http://lsp-plug.in/plugins/ladspa/{label}_{kind}"),
+                plugin: e.plugin.clone(),
+                control: control.clone(),
+                config: Vec::new(),
+            });
+        }
+        for (p, o) in ports.iter().zip(outs) {
+            st.links.push((port(&format!("{prefix}_ag{i}"), o), port(&format!("{prefix}_lim{i}"), p)));
+        }
+    }
+    for c in 0..ch {
+        let (i, p) = (c / ports.len(), c % ports.len());
+        st.ins.push(port(&format!("{prefix}_ag{i}"), ports[p]));
+        st.outs.push(port(&format!("{prefix}_lim{i}"), outs[p]));
+    }
+    st
+}
+
 /// Builds an effect; `bypass` builds it with neutral values (see `neutral_bypass`).
 fn build_effect(e: &Effect, prefix: &str, ch: usize, bypass: bool, form: Form) -> Stage {
     match e.kind.as_str() {
@@ -195,6 +248,7 @@ fn build_effect(e: &Effect, prefix: &str, ch: usize, bypass: bool, form: Form) -
         "convolver" => build_convolver(e, prefix, ch),
         "delay" => build_delay(e, prefix, ch, bypass),
         "gain" => build_gain(e, prefix, ch, bypass),
+        "cap" => build_cap(e, prefix, ch),
         "ladspa" | "lv2" => build_plugin(e, prefix, ch),
         _ => Stage::default(),
     }
@@ -612,6 +666,40 @@ mod tests {
         let c = chain();
         assert!(!standalone(&c).contains("libpipewire-module-filter-chain\n        flags = [ nofail ]"));
         assert!(drop_in(&c).contains("libpipewire-module-filter-chain\n        flags = [ nofail ]"));
+    }
+
+    #[test]
+    fn volume_cap() {
+        let mut a = chain();
+        let mut cap = Effect::new("cap");
+        assert!(cap.keep_on_bypass);
+        cap.plugin = "/usr/lib64/ladspa/lsp-plugins-ladspa.so".into();
+        cap.cap_limit_db = 75.0;
+        cap.cap_offset_db = 105.0;
+        cap.cap_headroom_db = 15.0;
+        a.effects.push(cap.clone());
+        assert_eq!(cap_levels(&cap), (-30.0, -15.0));
+        let g = graph(&a);
+        assert_eq!(g.ins, vec!["fx0_ag0:Input L", "fx0_ag0:Input R"]);
+        assert_eq!(g.outs, vec!["fx0_lim0:Output L", "fx0_lim0:Output R"]);
+        assert!(g.links.contains(&("fx0_ag0:Output R".into(), "fx0_lim0:Input R".into())));
+        let text = standalone(&a);
+        assert!(text.contains("http://lsp-plug.in/plugins/ladspa/autogain_stereo"));
+        assert!(text.contains("\"Desired loudness level (LUFS)\" = -30"));
+        assert!(text.contains("\"Weighting function\" = 1"));
+        // Changing the limit is a live change of the two levels.
+        let mut b = a.clone();
+        b.effects[0].cap_limit_db = 85.0;
+        let ch = changed_controls(&a, &b, Form::Full).expect("live");
+        assert_eq!(ch.len(), 2);
+        assert_eq!(ch[0], ("fx0_ag0:Desired loudness level (LUFS)".into(), -20.0));
+        // Mono chains use the mono plugins; without LSP, nothing is built.
+        let mut m = chain();
+        m.channels = "mono".into();
+        m.effects.push(cap.clone());
+        assert_eq!(graph(&m).ins, vec!["fx0_ag0:Input"]);
+        cap.plugin.clear();
+        assert!(build_cap(&cap, "fx0", 2).nodes.is_empty());
     }
 
     #[test]

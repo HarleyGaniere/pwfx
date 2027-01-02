@@ -10,6 +10,7 @@ fn main() {
         "qml/ConvolverEditor.qml",
         "qml/DelayEditor.qml",
         "qml/GainEditor.qml",
+        "qml/CapEditor.qml",
         "qml/PluginEditor.qml",
         "qml/PluginBrowser.qml",
         "qml/TextDialog.qml",

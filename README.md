@@ -48,6 +48,13 @@ Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
   Effects ticked **Keep on bypass**, such as a volume cap or a limiter, stay
   in the path during Bypass All, so comparing never skips what protects your
   ears.
+- **Volume cap** (Add → Volume cap) keeps the average level under a limit in
+  dB(A), with a set allowance for peaks. It only turns down, never up, and
+  stays on during Bypass All. It uses LSP Autogain, measuring A-weighted like
+  a sound level meter, then LSP Limiter, so it needs LSP Plugins (LADSPA).
+  **Calibrate…** plays pink noise straight to the chain's device: measure it
+  with a sound level meter set to dB(A), enter the reading, and the limit
+  means real dB(A) at your ears as long as the volume knobs stay put.
 - **Levels** shows peak meters for what goes into a chain and what reaches
   its device. The red **CLIP** light comes on, and stays on until clicked,
   when the output reaches 0 dBFS, where it is clipped on its way to the
