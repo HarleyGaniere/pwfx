@@ -188,6 +188,49 @@ pub fn load_chain(base: &Path, file: &str) -> Result<Vec<Effect>, String> {
     Ok(p.effects)
 }
 
+/// What an imported file can hold: one chain preset, or a whole pwfx settings
+/// file, whose chains each become a preset.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Importable {
+    One(ChainPreset),
+    Settings { chains: Vec<ChainPreset> },
+}
+
+/// Adds the chain presets in the file at `path`, renaming any whose name is
+/// taken, and returns their names.
+pub fn import_chains(base: &Path, path: &Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let found = match serde_json::from_str::<Importable>(&text) {
+        Ok(Importable::One(p)) => vec![p],
+        Ok(Importable::Settings { chains }) => chains,
+        Err(_) => return Err(format!("{} holds no pwfx chains", path.display())),
+    };
+    if found.is_empty() {
+        return Err(format!("{} holds no pwfx chains", path.display()));
+    }
+    let taken = |name: &str| chain_dir(base).join(format!("{}.json", slug(name, "preset"))).exists();
+    let mut names = Vec::new();
+    for p in found {
+        let wanted = if p.name.trim().is_empty() { "Imported chain".to_string() } else { p.name.trim().to_string() };
+        let mut name = wanted.clone();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{wanted} {n}");
+            n += 1;
+        }
+        save_chain(base, &p.effects, &name)?;
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// Writes the chain preset `file` to `dest`, to back it up or share it.
+pub fn export_chain(base: &Path, file: &str, dest: &Path) -> Result<(), String> {
+    let text = std::fs::read(checked(base, file)?).map_err(|e| e.to_string())?;
+    write_atomic(dest, &text).map_err(|e| format!("Could not write {}: {e}", dest.display()))
+}
+
 pub fn delete(base: &Path, file: &str) -> Result<(), String> {
     let path = checked(base, file)?;
     std::fs::remove_file(&path).map_err(|e| format!("Could not delete {}: {e}", path.display()))
@@ -202,6 +245,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         base
+    }
+
+    #[test]
+    fn import_and_export_chains() {
+        let base = temp_base("import");
+        let mut g = Effect::new("gain");
+        g.gain_db = -3.0;
+        save_chain(&base, &[g.clone()], "Headphones").unwrap();
+        // One preset, whose name is taken: it gets a new name.
+        let one = base.join("one.json");
+        std::fs::write(&one, serde_json::to_string(&ChainPreset { name: "Headphones".into(), effects: vec![g.clone()] }).unwrap()).unwrap();
+        assert_eq!(import_chains(&base, &one).unwrap(), vec!["Headphones 2"]);
+        // A whole settings file: every chain, other fields ignored.
+        let all = base.join("pwfx.json");
+        std::fs::write(&all, r#"{"chains":[{"id":"a","name":"Monitors","enabled":true,"effects":[]},{"id":"b","name":"","effects":[{"type":"gain","gainDb":2.0}]}]}"#).unwrap();
+        assert_eq!(import_chains(&base, &all).unwrap(), vec!["Monitors", "Imported chain"]);
+        let listed = list_chain(&base);
+        assert_eq!(listed.len(), 4);
+        let imported = listed.iter().find(|p| p.name == "Imported chain").unwrap();
+        assert_eq!(load_chain(&base, &imported.file).unwrap()[0].gain_db, 2.0);
+        // Not a chain.
+        let bad = base.join("bad.json");
+        std::fs::write(&bad, r#"{"hello":1}"#).unwrap();
+        assert!(import_chains(&base, &bad).is_err());
+        // Export and import back.
+        let out = base.join("out").join("shared.json");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        export_chain(&base, &listed.iter().find(|p| p.name == "Headphones").unwrap().file, &out).unwrap();
+        assert_eq!(import_chains(&base, &out).unwrap(), vec!["Headphones 3"]);
     }
 
     #[test]

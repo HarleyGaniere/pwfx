@@ -640,6 +640,9 @@ Pane {
         onRefresh: presets = JSON.parse(Backend.chainPresets())
         onSave: (name) => Backend.saveChainPreset(page.chainIndex, name)
         onRemove: (file) => Backend.deletePreset(file)
+        transfer: true
+        onImportFile: (file) => Backend.importChainPresets(file.toString())
+        onExportFile: (preset, file) => Backend.exportChainPreset(preset, file.toString())
         onLoad: (file) => {
             if (Backend.loadChainPreset(page.chainIndex, file)) {
                 page.selectedEffect = -1

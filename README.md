@@ -57,7 +57,9 @@ Every chain is a PipeWire `libpipewire-module-filter-chain` graph:
 - Presets: `~/.config/pwfx/presets/`. **Presets…** next to an effect's name
   saves or loads that effect's settings; presets for a plugin only show for
   that plugin. **More → Chain Presets…** saves or loads a chain's whole list
-  of effects, keeping the chain's name, device and Active setting.
+  of effects, keeping the chain's name, device and Active setting. **Import…**
+  and **Export…** there move chain presets as files, to back them up or
+  share them; importing a whole `pwfx.json` adds each of its chains.
 - Generated PipeWire config per chain: `~/.config/pwfx/chains/<id>.conf`
 - A systemd user unit template: `~/.config/systemd/user/pwfx@.service`
 

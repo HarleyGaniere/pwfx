@@ -16,6 +16,10 @@ Dialog {
     signal save(string name)
     signal load(string file)
     signal remove(string file)
+    // Shows Import… and Export… for presets kept as files elsewhere.
+    property bool transfer: false
+    signal importFile(url file)
+    signal exportFile(string preset, url file)
 
     readonly property var selected: current >= 0 && current < presets.length ? presets[current] : null
 
@@ -102,6 +106,26 @@ Dialog {
                 enabled: dialog.selected !== null
                 onClicked: confirmDelete.open()
             }
+            Item { Layout.fillWidth: true }
+            Button {
+                visible: dialog.transfer
+                text: qsTr("Import…")
+                icon.name: "document-import"
+                onClicked: importDialog.open()
+                ToolTip.text: qsTr("Add chain presets from a file: one exported from pwfx, or a whole pwfx.json settings file")
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+            }
+            Button {
+                visible: dialog.transfer
+                text: qsTr("Export…")
+                icon.name: "document-export"
+                enabled: dialog.selected !== null
+                onClicked: exportDialog.open()
+                ToolTip.text: qsTr("Save the selected preset as a file, to back it up or share it")
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+            }
         }
 
         MenuSeparator { Layout.fillWidth: true }
@@ -148,5 +172,25 @@ Dialog {
                 dialog.refresh()
             }
         }
+    }
+
+    FileDialog {
+        id: importDialog
+        title: qsTr("Import Chain Presets")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [qsTr("pwfx chains (*.json)"), qsTr("All files (*)")]
+        onAccepted: {
+            dialog.importFile(selectedFile)
+            dialog.current = -1
+            dialog.refresh()
+        }
+    }
+    FileDialog {
+        id: exportDialog
+        title: qsTr("Export Chain Preset")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("pwfx chain (*.json)")]
+        defaultSuffix: "json"
+        onAccepted: dialog.exportFile(dialog.selected.file, selectedFile)
     }
 }

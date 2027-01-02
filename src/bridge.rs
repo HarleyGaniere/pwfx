@@ -138,6 +138,10 @@ pub mod qobject {
         fn load_chain_preset(self: Pin<&mut Backend>, chain: i32, file: &QString) -> bool;
         #[qinvokable]
         fn delete_preset(self: Pin<&mut Backend>, file: &QString) -> bool;
+        #[qinvokable]
+        fn import_chain_presets(self: Pin<&mut Backend>, url: &QString) -> bool;
+        #[qinvokable]
+        fn export_chain_preset(self: Pin<&mut Backend>, file: &QString, url: &QString);
     }
 }
 
@@ -1012,6 +1016,29 @@ impl qobject::Backend {
                 self.message("Delete preset", &err, "");
                 false
             }
+        }
+    }
+
+    fn import_chain_presets(self: Pin<&mut Self>, url: &QString) -> bool {
+        let path = url_to_path(&url.to_string());
+        match presets::import_chains(&presets::base_dir(), Path::new(&path)) {
+            Ok(names) => {
+                let list = names.iter().map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", ");
+                self.status(qs(format!("Imported {list}")));
+                true
+            }
+            Err(err) => {
+                self.message("Import chains", &err, "");
+                false
+            }
+        }
+    }
+
+    fn export_chain_preset(self: Pin<&mut Self>, file: &QString, url: &QString) {
+        let path = url_to_path(&url.to_string());
+        match presets::export_chain(&presets::base_dir(), &file.to_string(), Path::new(&path)) {
+            Ok(()) => self.status(qs(format!("Exported to {path}"))),
+            Err(err) => self.message("Export chain", &err, ""),
         }
     }
 
