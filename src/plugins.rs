@@ -353,6 +353,29 @@ pub fn scan_ladspa() -> (Vec<PluginInfo>, Vec<ScanError>) {
     (all, errors)
 }
 
+/// Whether PipeWire on the host can load LV2 plugins in a filter chain. Its
+/// LV2 support is a separate library, often packaged on its own: in PipeWire
+/// 1.4 and later spa-0.2/filter-graph/libspa-filter-graph-plugin-lv2.so,
+/// before that pipewire-0.3/libpipewire-module-filter-chain-lv2.so.
+/// None when PipeWire's libraries weren't found at all.
+pub fn pipewire_lv2() -> Option<bool> {
+    lv2_support_in(|p| host::to_sandbox(Path::new(p)).exists())
+}
+
+fn lv2_support_in(exists: impl Fn(&str) -> bool) -> Option<bool> {
+    let dirs = ["/usr/lib64", "/usr/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu"];
+    let mut found_pipewire = false;
+    for d in dirs {
+        let new = format!("{d}/spa-0.2/filter-graph/libspa-filter-graph-plugin-lv2.so");
+        let old = format!("{d}/pipewire-0.3/libpipewire-module-filter-chain-lv2.so");
+        if exists(&new) || exists(&old) {
+            return Some(true);
+        }
+        found_pipewire |= exists(&format!("{d}/pipewire-0.3/libpipewire-module-filter-chain.so"));
+    }
+    found_pipewire.then_some(false)
+}
+
 // ---------------------------------------------------------------- LV2 (via lilv's command line tools)
 
 fn tool(program: &str, args: &[&str]) -> Option<String> {
@@ -589,6 +612,18 @@ Ports:\t\"Input L\" input, audio\n\
     }
 
     use super::*;
+
+    #[test]
+    fn lv2_support_paths() {
+        let have = |files: &'static [&'static str]| move |p: &str| files.contains(&p);
+        assert_eq!(lv2_support_in(have(&["/usr/lib64/spa-0.2/filter-graph/libspa-filter-graph-plugin-lv2.so"])), Some(true));
+        assert_eq!(
+            lv2_support_in(have(&["/usr/lib/x86_64-linux-gnu/pipewire-0.3/libpipewire-module-filter-chain-lv2.so"])),
+            Some(true)
+        );
+        assert_eq!(lv2_support_in(have(&["/usr/lib64/pipewire-0.3/libpipewire-module-filter-chain.so"])), Some(false));
+        assert_eq!(lv2_support_in(have(&[])), None);
+    }
 
     #[test]
     fn lv2info_parsing() {

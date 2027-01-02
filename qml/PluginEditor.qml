@@ -36,8 +36,12 @@ ColumnLayout {
         return Math.abs(v) >= 1e5 ? v.toExponential(2) : String(Math.round(v * 10000) / 10000)
     }
 
+    readonly property bool lv2Missing: editor.lv2 && Backend.pipewireLv2Missing()
+
     readonly property string warning: {
         if (!effect) return ""
+        if (lv2Missing)
+            return qsTr("⚠ PipeWire's LV2 support isn't installed, so a chain with this plugin can't start. On Fedora it's a separate package: find it with “dnf search pipewire lv2”. LADSPA plugins work without it.")
         if (!effect.plugin.length) return qsTr("Choose a plugin with “Browse plugins…” or enter it by hand.")
         if (!effect.audioIn.length || !effect.audioOut.length)
             return qsTr("⚠ The plugin needs at least one audio input and one audio output, otherwise it is skipped.")

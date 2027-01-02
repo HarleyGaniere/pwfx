@@ -243,6 +243,10 @@ cargo test
 
 - **Chain shows "Failed"**: open **More → Show Service Log**. A missing IR file
   or a wrong plugin port name is the usual cause.
+- **LV2 plugins don't work**: PipeWire's LV2 support is often a separate
+  package, and without it a chain with an LV2 plugin can't start. pwfx warns
+  about this in the LV2 editor and plugin list. On Fedora, find the package
+  with `dnf search pipewire lv2`.
 - **Watch every chain's service**:
 
   ```bash

@@ -342,9 +342,13 @@ fn module_args(chain: &Chain, i1: &str, values: bool, form: Form) -> String {
     s
 }
 
-fn module_entry(chain: &Chain, values: bool, form: Form) -> String {
+/// `nofail` keeps PipeWire running when the chain can't load, for a drop-in
+/// in PipeWire's own config. A chain run on its own leaves it out, so a chain
+/// that can't load stops with an error instead of running empty.
+fn module_entry(chain: &Chain, values: bool, form: Form, nofail: bool) -> String {
     format!(
-        "    {{ name = libpipewire-module-filter-chain\n        flags = [ nofail ]\n        args = {{\n{}        }}\n    }}\n",
+        "    {{ name = libpipewire-module-filter-chain\n{}        args = {{\n{}        }}\n    }}\n",
+        if nofail { "        flags = [ nofail ]\n" } else { "" },
         module_args(chain, "            ", values, form)
     )
 }
@@ -415,14 +419,14 @@ fn standalone_with(chain: &Chain, values: bool, form: Form) -> String {
     s += "    { name = libpipewire-module-protocol-native }\n";
     s += "    { name = libpipewire-module-client-node }\n";
     s += "    { name = libpipewire-module-adapter }\n";
-    s += &module_entry(chain, values, form);
+    s += &module_entry(chain, values, form, false);
     s += "]\n";
     s
 }
 
 /// Only the filter-chain module, for `~/.config/pipewire/pipewire.conf.d/`.
 pub fn drop_in(chain: &Chain) -> String {
-    format!("{}context.modules = [\n{}]\n", header(chain), module_entry(chain, true, Form::Full))
+    format!("{}context.modules = [\n{}]\n", header(chain), module_entry(chain, true, Form::Full, true))
 }
 
 #[cfg(test)]
@@ -582,6 +586,13 @@ mod tests {
         let mut d = c.clone();
         d.effects[0].bands[0].enabled = false;
         assert_eq!(graph(&d).nodes.len(), 2 + 2 + 4);
+    }
+
+    #[test]
+    fn only_drop_ins_ignore_load_failures() {
+        let c = chain();
+        assert!(!standalone(&c).contains("libpipewire-module-filter-chain\n        flags = [ nofail ]"));
+        assert!(drop_in(&c).contains("libpipewire-module-filter-chain\n        flags = [ nofail ]"));
     }
 
     #[test]

@@ -87,6 +87,8 @@ pub mod qobject {
         #[qinvokable]
         fn scan_plugins(self: &Backend, lv2: bool) -> QString;
         #[qinvokable]
+        fn pipewire_lv2_missing(self: &Backend) -> bool;
+        #[qinvokable]
         fn lv2_details(self: &Backend, uri: &QString) -> QString;
         #[qinvokable]
         fn plugin_defaults(self: &Backend, kind: &QString, plugin: &QString, label: &QString) -> QString;
@@ -216,6 +218,9 @@ struct ChainView<'a> {
     target_name: String,
     effects: Vec<EffectView>,
 }
+
+const LV2_MISSING: &str = "PipeWire's LV2 support isn't installed, so chains with LV2 plugins can't start. \
+On Fedora it's a separate package: find it with “dnf search pipewire lv2”. LADSPA plugins work without it.";
 
 fn idx(i: i32) -> Option<usize> {
     usize::try_from(i).ok()
@@ -750,9 +755,15 @@ impl qobject::Backend {
         qs(self.rust().chain(chain).map(|c| pipewire::journal(&c.id, 200)).unwrap_or_default())
     }
 
+    fn pipewire_lv2_missing(&self) -> bool {
+        plugins::pipewire_lv2() == Some(false)
+    }
+
     fn scan_plugins(&self, lv2: bool) -> QString {
         let (list, failed) = if lv2 { (plugins::scan_lv2(), Vec::new()) } else { plugins::scan_ladspa() };
-        let note = if failed.is_empty() {
+        let note = if lv2 && self.pipewire_lv2_missing() {
+            LV2_MISSING.to_string()
+        } else if failed.is_empty() {
             String::new()
         } else {
             let names: Vec<&str> =
